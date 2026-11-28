@@ -40,6 +40,7 @@ export function LocalBrowserEnrichment({
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
+  const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
   const [preparation, setPreparation] = useState<{
     runId: string;
     deviceId: string;
@@ -60,6 +61,7 @@ export function LocalBrowserEnrichment({
   }, [contextKey]);
   const flight = useRef(false),
     retryAfter = useRef(0),
+    jobRetryAfter = useRef<Record<string, number>>({}),
     stopped = useRef(""),
     callbacks = useRef({ onSaved });
   callbacks.current = { onSaved };
@@ -95,24 +97,42 @@ export function LocalBrowserEnrichment({
         for (const job of current.jobs.filter(
           (j) => j.state === "ready" && !j.acked && j.outcome,
         )) {
-          const receipt = await apiClient.post<any>(
-            "/browser/jobs/" + job.id + "/device-result",
-            {
-              ...job.outcome,
+          const key = current.runId + ":" + job.id;
+          if (Date.now() < (jobRetryAfter.current[key] || 0)) continue;
+          try {
+            const receipt = await apiClient.post<any>(
+              "/browser/jobs/" + job.id + "/device-result",
+              {
+                ...job.outcome,
+                runId: current.runId,
+                deviceId: current.deviceId,
+              },
+            );
+            const acknowledged = await localDeviceCommand("device-ack", {
               runId: current.runId,
-              deviceId: current.deviceId,
-            },
-          );
-          const acknowledged = await localDeviceCommand("device-ack", {
-            runId: current.runId,
-            jobId: job.id,
-            receipt,
-          });
-          if (alive) {
-            setRun(acknowledged.deviceRun);
-            setError("");
+              jobId: job.id,
+              receipt,
+            });
+            if (alive) {
+              setRun(acknowledged.deviceRun);
+              setSyncErrors((previous) => {
+                const next = { ...previous };
+                delete next[job.id];
+                return next;
+              });
+            }
+            delete jobRetryAfter.current[key];
+            void callbacks.current.onSaved?.().catch(() => {});
+          } catch (e) {
+            jobRetryAfter.current[key] = Date.now() + 15000;
+            if (alive)
+              setSyncErrors((previous) => ({
+                ...previous,
+                [job.id]:
+                  e instanceof Error ? e.message : "Réception impossible.",
+              }));
+            // A refused capture stays in Chrome; independent sources still sync.
           }
-          void callbacks.current.onSaved?.().catch(() => {});
         }
       } catch (e) {
         if (alive && run) {
@@ -162,6 +182,8 @@ export function LocalBrowserEnrichment({
       });
       const response = await localDeviceCommand("device-begin", plan);
       setRun(response.deviceRun);
+      setSyncErrors({});
+      jobRetryAfter.current = {};
       setMessage(
         "Autorisez les sources dans l’onglet du connecteur qui vient de s’ouvrir. Les résultats seront synchronisés ici.",
       );
@@ -201,6 +223,8 @@ export function LocalBrowserEnrichment({
       const [remote, device] = await Promise.allSettled([server, local]);
       if (remote.status === "fulfilled") {
         setError("");
+        setSyncErrors({});
+        jobRetryAfter.current = {};
         stopped.current = target.runId;
         clearPreparation(target.runId);
         if (run && run.runId === target.runId)
@@ -343,19 +367,29 @@ export function LocalBrowserEnrichment({
                     Comparer la capture
                   </button>
                 )}
+                {!job.acked && syncErrors[job.id] && (
+                  <span role="alert">
+                    {" "}
+                    · Envoi bloqué : {syncErrors[job.id]}
+                  </span>
+                )}
               </li>
             ))}
           </ul>
         </>
       )}
-      {error && (
+      {(error || Object.keys(syncErrors).length > 0) && (
         <div role="alert">
-          <p>{error}</p>
+          <p>
+            {error ||
+              "Certaines sources n’ont pas pu être reçues. Leurs captures restent dans Chrome ; les autres sources continuent leur synchronisation."}
+          </p>
           <button
             type="button"
             className="atlas-360-link-button atlas-360-link-button-secondary"
             onClick={() => {
               retryAfter.current = 0;
+              jobRetryAfter.current = {};
               setError("");
             }}
           >

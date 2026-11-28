@@ -1965,6 +1965,25 @@ try {
     const challengedBilan=(await request('GET','/prospects/'+deviceProspect.body.id+'/enrichment',undefined,token)).body;
     check(challengedBilan.steps.societe_com.status==='awaiting_user'&&challengedBilan.steps.societe_com.message.includes('sécurité'),'Navigateur utilisateur : bilan parent conserve le vrai motif d’intervention locale');
     await mergeFixtureSql("UPDATE cloud_browser_jobs SET status='running',result=$2 WHERE id=$1",[blockedDeviceJob.id,JSON.stringify({deviceExecution:{state:'receiving',runId:challengedContext.runId}})]);const cloudBeforeDeviceCancel=cloudCalls.length;await request('POST','/browser/jobs/'+blockedDeviceJob.id+'/cancel',{},token);check(cloudCalls.length===cloudBeforeDeviceCancel,'Navigateur utilisateur : annulation locale ne ferme pas un navigateur cloud indépendant');
+    // Real 0.12.0 PagesJaunes wire payload: profile metadata duplicated at root.
+    const pjDeviceProfile=(await request('POST','/browser/profiles',{source:'pagesjaunes',label:'PagesJaunes appareil'},token)).body;
+    const pjDeviceJob=(await request('POST','/browser/jobs',{profileId:pjDeviceProfile.id,prospectId:deviceProspect.body.id,query:'Atelier appareil',area:'Roubaix'},token)).body;
+    await mergeFixtureSql("UPDATE cloud_browser_jobs SET status='awaiting_user',result='{}' WHERE id=$1",[pjDeviceJob.id]);
+    await mergeFixtureSql("UPDATE prospect_enrichment_jobs SET status='partial',steps=$2 WHERE id=$1",[deviceParent.id,JSON.stringify({pagesjaunes:{label:'PagesJaunes',status:'awaiting_user',jobId:pjDeviceJob.id,profileId:pjDeviceProfile.id}})]);
+    const pjDeviceContext={...deviceContext,runId:randomUUID()};
+    await request('POST','/browser/device-plan',pjDeviceContext,token);
+    const pjLocalProfile={sourceUrl:'https://www.pagesjaunes.fr/pros/87654321',name:'ATELIER APPAREIL',address:'8 rue du Test 59100 Roubaix',codePostal:'59100',city:'Roubaix',phone:'0320112233',email:'contact@atelier-appareil.fr',website:null,siret:'96677711000019',siren:'966777110',description:'Entreprise artisanale de recette.',openingHours:'Lundi 9h-18h',services:'Plomberie',legal:'SIREN 966777110',socials:{},rating:4.5,reviewCount:12,reviews:[],capturedAt:new Date().toISOString()};
+    const pjLocalCapture={...pjLocalProfile,source:'pagesjaunes',company:pjLocalProfile.name,pagesjaunesProfile:pjLocalProfile,capturedAt:Date.now()};
+    const pjDevicePayload={deviceId:pjDeviceContext.deviceId,runId:pjDeviceContext.runId,status:'completed',captures:[pjLocalCapture],references:[]};
+    const pjUnknown=await request('POST','/browser/jobs/'+pjDeviceJob.id+'/device-result',{...pjDevicePayload,captures:[{...pjLocalCapture,unknownBusinessField:'must not be ignored'}]},token);
+    check(pjUnknown.status===400,'Réception locale : les champs inconnus restent refusés malgré la compatibilité PagesJaunes');
+    const pjWrong=await request('POST','/browser/jobs/'+pjDeviceJob.id+'/device-result',{...pjDevicePayload,captures:[{...pjLocalCapture,company:'Autre établissement'}]},token);
+    check(pjWrong.status===400,'Réception locale : métadonnées PagesJaunes et identité restent cohérentes avant acceptation');
+    const pjReceived=await request('POST','/browser/jobs/'+pjDeviceJob.id+'/device-result',pjDevicePayload,token);
+    check(pjReceived.status===200&&pjReceived.body.applied,'Réception locale : capture PagesJaunes déjà stockée par Chrome 0.12.0 récupérée et appliquée sans nouvelle lecture');
+    const pjProof=(await request('GET','/browser/jobs/'+pjDeviceJob.id,undefined,token)).body.result.captures[0];
+    check(pjProof.pagesjaunesProfile?.reviewCount===12&&pjProof.pagesjaunesProfile?.openingHours==='Lundi 9h-18h'&&!('name' in pjProof),'Réception locale : profil détaillé PagesJaunes conservé sans métadonnées racine superflues');
+    check((await request('POST','/browser/jobs/'+pjDeviceJob.id+'/device-result',pjDevicePayload,token)).body.alreadyReceived,'Réception locale : ancien payload PagesJaunes rejouable après réponse perdue sans double application');
     const investigationTarget=await request('POST','/prospects',{company:'Hydreo',city:'Lille',phone:'03 20 11 22 33',website:'https://hydreo-site.fr/mentions-legales'},token);
     const investigationRun=await request('POST','/prospects/'+investigationTarget.body.id+'/enrichment',{},token);await runEnrichmentMaintenance(investigationRun.body.id,2);
     const investigationRead=(await request('GET','/prospects/'+investigationTarget.body.id,undefined,token)).body;

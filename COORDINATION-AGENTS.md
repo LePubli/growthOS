@@ -442,6 +442,10 @@ Branche `claude/project-thread-i6xqwe` repartie de `9c3f524` (PR85 fusionnée). 
 Reste connu, hors périmètre de ce correctif : les notifications et signaux génériques (`notifications`, `signals`) peuvent contenir le nom de la cible sans lien vers la campagne. Ce point sera traité avec le lot des notifications. Tests : `scripts/test-ereputation.mjs` passe à 72 contrôles. Aucun déploiement DockPanel par l'agent.
 
 
+## Agent F — réception locale PagesJaunes et file indépendante (28/11/2026)
+
+Incident utilisateur sur Plombeo : 1/5 reçu, Pappers enregistré, PagesJaunes rejeté « Capture locale invalide », les sources suivantes restent à synchroniser. Prise en charge sur `fix/local-sync-isolation`, base `a3740d9`. Le profil PagesJaunes était dupliqué au niveau racine, incompatible avec le schéma strict. Corriger le payload du connecteur 0.12.1 et accepter les seules métadonnées redondantes de 0.12.0 côté API pour récupérer la file existante sans nouvelle lecture. Isoler les échecs de réception par source ; conserver les captures non acquittées. Aucun CSS, métier e-réputation ou DockPanel modifié. Tests de régression API et React à valider avant nouveau feu vert ; notes conservées jusqu’à autorisation finale production.
+
 ### Agent 3 — lot 1 validé, lot 2 « veille » (28/11/2026)
 
 **Lot 1 e-réputation validé en recette réelle par le propriétaire le 28/11/2026** (création, historique, pause, suppression avec purge des données personnelles). Registre §13 mis à jour (REP-01 à REP-03 : L/T+U).

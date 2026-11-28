@@ -285,6 +285,61 @@ assert.equal(
   tabCount + 1,
   "Un refus de permission ouvre seulement les commandes, aucune source",
 );
+const pjFixture = {
+  sourceUrl: "https://www.pagesjaunes.fr/pros/87654321",
+  name: "ATELIER",
+  address: "8 rue du Test 59100 Roubaix",
+  codePostal: "59100",
+  city: "Roubaix",
+  phone: "0320112233",
+  email: "contact@atelier.example",
+  website: null,
+  siren: "966777111",
+  siret: "96677711100019",
+  description: "Entreprise de recette",
+  openingHours: "Lundi 9h-18h",
+  services: "Plomberie",
+  legal: "SIREN 966777111",
+  socials: {},
+  rating: 4.5,
+  reviewCount: 12,
+  reviews: [],
+  capturedAt: new Date().toISOString(),
+};
+const pjTab = await chrome.tabs.create({ url: pjFixture.sourceUrl });
+const priorInjection = chrome.scripting.executeScript;
+chrome.scripting.executeScript = async (d) =>
+  d.func?.name === "readBusinessProfile"
+    ? [{ result: copy(pjFixture) }]
+    : priorInjection(d);
+context.pjTabId = pjTab.id;
+const pjRead = copy(
+  await vm.runInContext(
+    'drRead({source:"pagesjaunes",tabId:pjTabId},{company:"ATELIER"})',
+    context,
+  ),
+);
+assert.equal(pjRead.captures.length, 1);
+assert.deepEqual(pjRead.captures[0].pagesjaunesProfile, pjFixture);
+assert.equal(pjRead.captures[0].company, pjFixture.name);
+for (const redundant of [
+  "name",
+  "description",
+  "openingHours",
+  "services",
+  "legal",
+  "socials",
+  "rating",
+  "reviewCount",
+  "reviews",
+])
+  assert(
+    !(redundant in pjRead.captures[0]),
+    "Profil PagesJaunes uniquement imbriqué : " + redundant,
+  );
+console.log(
+  "✓ PagesJaunes local : données métier seules à la racine, profil détaillé conservé en preuve",
+);
 const html = readFileSync(new URL("device.html", root), "utf8");
 assert(html.includes("device-ui.js") && html.includes('role="status"'));
 const ui = readFileSync(new URL("device-ui.js", root), "utf8");

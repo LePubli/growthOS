@@ -309,16 +309,50 @@ export async function deviceResult(
         capturedAt:
           observed === undefined ? Date.now() : Math.min(observed, Date.now()),
       };
+      // Chrome 0.12.0 duplicated the PagesJaunes profile metadata at the top
+      // level. Keep the nested proof and remove only those redundant keys;
+      // business fields, source URL and nested profile remain strictly checked.
+      if (source === "pagesjaunes" && (raw as any).pagesjaunesProfile) {
+        for (const key of [
+          "name",
+          "description",
+          "openingHours",
+          "services",
+          "legal",
+          "socials",
+          "rating",
+          "reviewCount",
+          "reviews",
+        ]) {
+          delete (capture as Record<string, unknown>)[key];
+        }
+      }
       const preview = await targetCaptureReview(
         tenant,
         job.prospect_id,
         capture,
       );
-      if (preview.status !== 200)
+      if (preview.status !== 200) {
+        void recordDiagnosticEvent({
+          tenantId: tenant,
+          userId: user,
+          source,
+          prospectId: job.prospect_id,
+          jobId: id,
+          level: "warn",
+          component: "device-browser",
+          code: "DEVICE_CAPTURE_INVALID",
+          message: "Capture locale refusée ; copie conservée dans Chrome",
+          details: {
+            httpStatus: preview.status,
+            invalidFields: preview.invalidFields || [],
+          },
+        });
         throw new CloudBrowserError(
           400,
           "Capture locale invalide. Ouvrez une fiche de la source choisie.",
         );
+      }
       captures.push(capture);
     }
     result = appendCloudResult(

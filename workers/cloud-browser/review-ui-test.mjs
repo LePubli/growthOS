@@ -9,7 +9,7 @@ await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const origin='http://127.0.0.1:'+server.address().port;
 const browser=await chromium.launch({headless:true,args:['--no-sandbox'],...(process.env.CLOUD_TEST_BROWSER?{executablePath:process.env.CLOUD_TEST_BROWSER}:{})});
 try{
- for(const scenario of ['waiting','ready','applied','busy','lost','history','discovery','save_conflict','mobile_long','mobile_blocked','activities_fail','parent_fail','finish_fail','duplicate','duplicate_mobile','device','device_server_retry','device_plan_retry','device_navigation','device_stop_offline']){
+ for(const scenario of ['waiting','ready','applied','busy','lost','history','discovery','save_conflict','mobile_long','mobile_blocked','activities_fail','parent_fail','finish_fail','duplicate','duplicate_mobile','device','device_server_retry','device_plan_retry','device_navigation','device_stop_offline','device_source_failure']){
   const mobile=scenario.startsWith('mobile_')||scenario.endsWith('_fail')||scenario.endsWith('_mobile');const page=await browser.newPage({viewport:mobile?{width:scenario==='mobile_long'?360:390,height:844}:{width:1280,height:900},isMobile:mobile,hasTouch:mobile});const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',route=>route.request().url().startsWith(origin)?route.continue():route.abort());
   const history=scenario==='history'||scenario==='discovery';
@@ -18,11 +18,11 @@ try{
     let run=JSON.parse(sessionStorage.getItem('device-fixture')||'null');
     const save=()=>sessionStorage.setItem('device-fixture',JSON.stringify(run));
     window.__deviceRun=()=>run;
-    window.__authorizeDevice=()=>{run.status='finished';run.jobs[0].state='ready';run.jobs[0].outcome={status:'completed',captures:[{source:'societe_com',company:'Atelier de recette',email:'contact@atelier.example'}],references:[]};save();};
+    window.__authorizeDevice=()=>{run.status='finished';for(const j of run.jobs){j.state='ready';j.outcome={status:'completed',captures:[{source:j.source,company:'Atelier de recette'}],references:[]};}run.jobs[0].outcome={status:'completed',captures:[{source:'societe_com',company:'Atelier de recette',email:'contact@atelier.example'}],references:[]};save();};
     window.addEventListener('message',event=>{const m=event.data;if(m?.channel!=='growthos-pagesjaunes-device-v1'||m.direction!=='to-extension')return;
      if(m.action==='device-cancel'&&new URLSearchParams(location.search).get('scenario')==='device_stop_offline'){window.postMessage({channel:m.channel,direction:'from-extension',requestId:m.requestId,ok:false,error:'Connecteur momentanément inaccessible'},location.origin);return;}
      if(m.action==='device-begin'){run={...m.payload,status:'permission_required',jobs:m.payload.jobs.map(j=>({...j,state:'pending',acked:false}))};save();}
-     if(m.action==='device-ack'){run.jobs[0].acked=true;run.jobs[0].receipt=m.payload.receipt;delete run.jobs[0].outcome;save();}
+     if(m.action==='device-ack'){const job=run.jobs.find(j=>j.id===m.payload.jobId);job.acked=true;job.receipt=m.payload.receipt;delete job.outcome;save();}
      if(m.action==='device-cancel'){run.status='cancelled';save();}
      window.postMessage({channel:m.channel,direction:'from-extension',requestId:m.requestId,ok:true,version:'0.12.0',deviceRun:run},location.origin);
     });
@@ -37,6 +37,17 @@ try{
 
    if(scenario==='device_stop_offline'){await local.getByRole('button',{name:'Arrêter la collecte locale',exact:true}).click();await local.getByText(/Collecte locale arrêtée/).waitFor();assert.equal(await page.evaluate(()=>window.__reviewCalls.deviceStop),1,'L’arrêt serveur ne dépend pas de Chrome');await page.waitForTimeout(2200);assert.equal(await local.getByText(/Collecte locale arrêtée/).count(),1,'Un état Chrome ancien ne réactive pas le lot arrêté');assert.equal(await page.evaluate(()=>window.__reviewCalls.device),0);assert.deepEqual(errors,[]);await page.close();console.log('✓ Local device React scenario: stop while Chrome is unavailable');continue;}
    await page.evaluate(()=>window.__authorizeDevice());
+   if(scenario==='device_source_failure'){
+    await local.getByText(/1\/2 résultat/).waitFor({timeout:20000});
+    assert.equal(await page.evaluate(()=>window.__deviceRun().jobs[0].acked),false,'La capture refusée reste dans Chrome');
+    assert.equal(await page.evaluate(()=>window.__deviceRun().jobs[1].acked),true,'La source suivante est reçue malgré le refus de la première');
+    await local.getByText(/Envoi bloqué/).waitFor();
+    await page.evaluate(()=>{window.__allowFirstSource=true;});
+    await local.getByRole('button',{name:'Réessayer la synchronisation'}).click();
+    await local.getByText(/2\/2 résultat/).waitFor({timeout:20000});
+    assert.equal(await local.getByText(/Envoi bloqué/).count(),0,'L’erreur disparaît après réception de la source récupérée');
+    assert.deepEqual(errors,[]);await page.close();console.log('✓ Local device React scenario: independent source failure and retained capture recovery');continue;
+   }
    if(scenario==='device_server_retry'){
     await local.getByRole('alert').waitFor();assert.equal(await page.evaluate(()=>window.__deviceRun().jobs[0].acked),false,'Une panne serveur ne libère pas la capture');
     await local.getByRole('button',{name:'Réessayer la synchronisation'}).click();

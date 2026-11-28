@@ -179,9 +179,17 @@ async function drRead(job, target) {
         ? {
             results: [
               {
-                ...p,
                 source: "pagesjaunes",
                 company: p.name,
+                sourceUrl: p.sourceUrl,
+                address: p.address,
+                codePostal: p.codePostal,
+                city: p.city,
+                phone: p.phone,
+                email: p.email,
+                website: p.website,
+                siren: p.siren,
+                siret: p.siret,
                 collectionMode: "visible",
                 pagesjaunesProfile: p,
               },
