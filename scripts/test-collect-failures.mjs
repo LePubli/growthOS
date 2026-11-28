@@ -62,5 +62,6 @@ const route = source('artifacts/api-server/src/routes/v1/cloud-browser.ts');
 ok(/references:z\.unknown\(\)\.optional\(\)\.transform\(deviceReferences\)/.test(route) && /'READER_ERROR'/.test(route), 'device-result : liens et code motif tolérés côté API');
 const ui = source('artifacts/growthos/src/components/LocalBrowserEnrichment.tsx');
 ok(/rejected\.current\[j\.id\] \|\| 0\) < 2/.test(ui), 'Interface : au plus 2 envois d’un résultat refusé (plus de boucle toutes les 15 s)');
+ok(/rejected\.current = \{\};/.test(ui), 'Interface : « Réessayer la synchronisation » renvoie les résultats refusés');
 
 console.log(`✓ Collecte Google/Bing : ${checks} contrôles (essais bornés, erreurs réseau explicites, résultats Chrome tolérés)`);

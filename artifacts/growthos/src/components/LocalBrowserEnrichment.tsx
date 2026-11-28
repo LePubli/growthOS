@@ -379,6 +379,8 @@ export function LocalBrowserEnrichment({
             className="atlas-360-link-button atlas-360-link-button-secondary"
             onClick={() => {
               retryAfter.current = 0;
+              // Nouvelle tentative explicite : les résultats refusés sont renvoyés.
+              rejected.current = {};
               setError("");
             }}
           >
