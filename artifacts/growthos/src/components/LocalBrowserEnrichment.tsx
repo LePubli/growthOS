@@ -115,6 +115,7 @@ export function LocalBrowserEnrichment({
             });
             if (alive) {
               setRun(acknowledged.deviceRun);
+              setError("");
               setSyncErrors((previous) => {
                 const next = { ...previous };
                 delete next[job.id];
