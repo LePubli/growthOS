@@ -7,7 +7,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {BrowserService} from './service.mjs';
-import {erepCollect,erepInput} from './erep.mjs';
+import {erepCollect,erepInput,gotoSource} from './erep.mjs';
 
 const require=createRequire(process.env.CLOUD_PLAYWRIGHT_PACKAGE||import.meta.url);
 let chromium;try{({chromium}=require('playwright-core'));}catch{({chromium}=require('playwright'));}
@@ -62,6 +62,26 @@ try{
   const b=await erepCollect(service,{...id(2,'bing'),task:'serp',query:'Acme',depth:20});
   ok(b.status==='completed'&&b.results.length===3&&b.results[1].title==='Bing 2'&&b.results[1].snippet==='Texte 2','Bing : résultats et extraits lus');
 
+  // Liens de redirection des moteurs (correctif 28/11) : décodés, pas écartés
+  const b64=v=>Buffer.from(v).toString('base64').replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  const bingCk=html(`<ol id="b_results">${[1,2].map(i=>`<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&&p=abc${i}&ptn=3&u=a1${b64(`https://avis${i}.example.net/acme?ref=${i}`)}&ntb=1">Avis ${i}</a></h2><div class="b_caption"><p>Extrait ${i}</p></div></li>`).join('')}
+    <li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&&p=x&u=a1${b64('https://www.bing.com/images')}">Interne</a></h2></li></ol>`);
+  await routed(id(6,'bing'),{'https://www.bing.com/search':bingCk});
+  const bc=await erepCollect(service,{...id(6,'bing'),task:'serp',query:'Acme avis',depth:10});
+  ok(bc.status==='completed'&&bc.results.length===2&&bc.results[0].url==='https://avis1.example.net/acme?ref=1'&&bc.results[1].snippet==='Extrait 2','Bing : liens /ck/a décodés vers le site réel, liens Bing internes exclus');
+  const googleLite=html(`<div id="search"><div class="g"><a href="https://www.google.com/url?q=https://forum.example.org/acme&sa=U&ved=x"><h3>Forum Acme</h3></a><div class="VwiC3b">Discussion</div></div></div>`);
+  await routed(id(7,'google_search'),{'https://www.google.com/search':googleLite});
+  const gl=await erepCollect(service,{...id(7,'google_search'),task:'serp',query:'Acme',depth:10});
+  ok(gl.status==='completed'&&gl.results.length===1&&gl.results[0].url==='https://forum.example.org/acme','Google : liens /url?q= décodés vers le site réel');
+
+  // Page « sorry » de Google et nouveau libellé de consentement : attente humaine
+  await routed(id(8,'google_search'),{'https://www.google.com/search':html('<p>Nos systèmes ont détecté un trafic</p><form id="captcha-form" action="index"><div class="g-recaptcha"></div></form>')});
+  const so=await erepCollect(service,{...id(8,'google_search'),task:'serp',query:'Acme',depth:10});
+  ok(so.status==='awaiting_user'&&/contrôle de sécurité/.test(so.message),'Google « sorry » (formulaire captcha) : contrôle de sécurité remis à l’humain');
+  await routed(id(9,'google_search'),{'https://www.google.com/search':html('<h1>Avant d’accéder à Google</h1><button>Tout refuser</button>')});
+  const nc=await erepCollect(service,{...id(9,'google_search'),task:'serp',query:'Acme',depth:10});
+  ok(nc.status==='awaiting_user'&&/consentement/.test(nc.message),'Consentement « Avant d’accéder à Google » détecté, jamais cliqué');
+
   // Consentement : jamais contourné
   await routed(id(3,'google_search'),{'https://www.google.com/search':consent});
   const c=await erepCollect(service,{...id(3,'google_search'),task:'serp',query:'Acme',depth:10});
@@ -78,6 +98,21 @@ try{
   await routed(id(5,'pagesjaunes'),{'https://www.pagesjaunes.fr/pros/':challenge});
   const pj=await erepCollect(service,{...id(5,'pagesjaunes'),task:'reviews',url:'https://www.pagesjaunes.fr/pros/123456'});
   ok(pj.status==='awaiting_user'&&/contrôle de sécurité/.test(pj.message),'PagesJaunes : contrôle de sécurité remis à l’humain');
+
+  // Politique réseau : motif explicite au lieu de net::ERR_FAILED, une seule nouvelle tentative
+  const checked=[];
+  const dnsDown=new BrowserService({directory,sessionKey:'recette-veille-erep-cle-interne'.repeat(2),requestCheck:async url=>{checked.push(url);return 'dns_unavailable';},
+    chromium:{launchPersistentContext:(path,options)=>chromium.launchPersistentContext(path,{...options,...(process.env.CLOUD_TEST_BROWSER?{executablePath:process.env.CLOUD_TEST_BROWSER}:{})})}});
+  try{
+    await assert.rejects(()=>erepCollect(dnsDown,{...id(1,'google_search'),task:'serp',query:'Acme',depth:10}),e=>/net::ERR_NAME_NOT_RESOLVED/.test(e.message));
+    ok(checked.filter(u=>u.startsWith('https://www.google.com/search')).length===2,'DNS indisponible : ERR_NAME_NOT_RESOLVED explicite, 2 essais au total');
+    const p=await dnsDown.profile(id(1,'google_search'));
+    await assert.rejects(()=>p.page.goto('https://evil.example/'),e=>/net::ERR_BLOCKED_BY_CLIENT/.test(e.message));
+    ok(true,'Domaine hors source : ERR_BLOCKED_BY_CLIENT (politique), distinct d’une panne réseau');
+    let calls=0;
+    await assert.rejects(()=>gotoSource({goto:async()=>{calls++;throw new Error('page.goto: net::ERR_BLOCKED_BY_CLIENT at https://x.example/');}},'https://x.example/',{},async()=>{}));
+    ok(calls===1,'Refus de politique jamais réessayé');
+  }finally{await dnsDown.close();}
 
   // Verrou partagé avec la prospection
   service.busy=true;

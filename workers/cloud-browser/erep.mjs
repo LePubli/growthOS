@@ -43,6 +43,18 @@ export function serpResults(){
   for(const a of anchors){
     if(!visible(a))continue;
     let u;try{u=new URL(a.href);}catch{continue;}
+    // Liens de redirection des moteurs : Google « /url?q= » (version allégée) et
+    // Bing « /ck/a?…&u=a1<base64> ». Sans décodage, tous les résultats étaient
+    // écartés comme liens internes du moteur et la page paraissait illisible.
+    if(own(u.hostname)){
+      let target='';
+      try{
+        if(!bing&&u.pathname==='/url')target=u.searchParams.get('q')||u.searchParams.get('url')||'';
+        if(bing&&u.pathname==='/ck/a'){const raw=u.searchParams.get('u')||'';
+          if(raw.startsWith('a1')){const b=raw.slice(2).replace(/-/g,'+').replace(/_/g,'/');target=atob(b+'='.repeat((4-b.length%4)%4));}}
+        if(target)u=new URL(target);
+      }catch{continue;}
+    }
     if(!/^https?:$/.test(u.protocol)||u.username||u.password||own(u.hostname))continue;
     u.hash='';const url=u.href.slice(0,1000);if(seen.has(url))continue;seen.add(url);
     const card=bing?a.closest('li.b_algo'):a.closest('.MjjYud,.g,[data-hveid],[data-sokoban-container]');
@@ -76,25 +88,45 @@ export function mapsReviews(limit){
   return {name,rating:Number.isFinite(rating)&&rating>0&&rating<=5?rating:null,count:Number.isFinite(count)&&count>0?count:null,reviews};
 }
 
+// Indices propres à la veille, en complément du lecteur partagé pageEvidence
+// (non modifié) : page « sorry » de Google, page de consentement par son domaine
+// et libellés récents. Rien n'est cliqué : la tâche passe en attente humaine.
+export function erepEvidence(){
+  const text=(document.body?.innerText||'').slice(0,18000),host=location.hostname,path=location.pathname;
+  const challenge=/(?:^|\.)google\.[a-z.]+$/.test(host)&&path.startsWith('/sorry')||!!document.querySelector('iframe[src*="recaptcha"],#captcha-form,form#challenge-form')||
+    /(?:one last step|une derni[eè]re [eé]tape|r[eé]solvez le d[eé]fi|solve the challenge)/i.test(text);
+  const consent=/^consent\.(?:google|bing|youtube)\./.test(host)||/avant d.acc[eé]der [aà] google|before you continue to google|avant de continuer vers google/i.test(text);
+  return {challenge,consent};
+}
 async function blocked(page){
-  const evidence=await page.evaluate(pageEvidence).catch(()=>({challenge:false,consent:false,empty:false}));
+  const base=await page.evaluate(pageEvidence).catch(()=>({challenge:false,consent:false,empty:false}));
+  const extra=await page.evaluate(erepEvidence).catch(()=>({challenge:false,consent:false}));
+  const evidence={...base,challenge:base.challenge||extra.challenge,consent:base.consent||extra.consent};
   if(evidence.challenge)return 'La source demande un contrôle de sécurité. Effectuez-le dans le navigateur cloud puis relancez la veille.';
   if(evidence.consent)return 'La source demande votre consentement. Validez-le dans le navigateur cloud puis relancez la veille.';
   return evidence.empty?'empty':null;
 }
 
+// Une seule nouvelle tentative, uniquement pour une coupure réseau passagère.
+// Un refus de politique (ERR_BLOCKED_BY_CLIENT), une adresse non publique ou un
+// contrôle de sécurité ne sont jamais réessayés.
+const TRANSIENT=/net::ERR_(?:NETWORK_CHANGED|CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_TIMED_OUT|TIMED_OUT|NAME_NOT_RESOLVED|EMPTY_RESPONSE|FAILED)\b/;
+export async function gotoSource(page,url,options={waitUntil:'domcontentloaded',timeout:25000},wait=pause){
+  try{return await page.goto(url,options);}
+  catch(error){if(!TRANSIENT.test(String(error?.message||'')))throw error;await wait(2000);return page.goto(url,options);}
+}
 async function serp(p,t){
   const results=[];let url=searchUrl(t.source,t.query),pages=0;
   const maxPages=Math.ceil(t.depth/10)+1;
   while(url&&pages<maxPages&&results.length<t.depth){
     if(!sourceNavigation(t.source,url))break;
-    await p.page.goto(url,{waitUntil:'domcontentloaded',timeout:25000});pages++;
+    await gotoSource(p.page,url);pages++;
     await p.page.locator(t.source==='bing'?'#b_results li.b_algo h2 a':'#search a:has(h3),#rso a:has(h3)').first().waitFor({state:'visible',timeout:6000}).catch(()=>{});
     const read=await p.page.evaluate(serpResults);
     if(!read.length){
       const reason=await blocked(p.page);
       if(reason==='empty'||results.length&&!reason)break;
-      return {status:'awaiting_user',results,pages,message:reason||'La page de résultats n’est pas lisible. Vérifiez-la dans le navigateur cloud puis relancez.'};
+      return {status:'awaiting_user',results,pages,message:reason||`Aucun résultat organique ${t.source==='bing'?'Bing':'Google'} reconnu sur la page affichée (structure inattendue ou page intermédiaire). Ouvrez-la dans le navigateur cloud puis relancez.`};
     }
     for(const item of read){
       if(results.length>=t.depth)break;
@@ -108,7 +140,7 @@ async function serp(p,t){
 }
 
 async function reviews(p,t){
-  await p.page.goto(t.url,{waitUntil:'domcontentloaded',timeout:25000});
+  await gotoSource(p.page,t.url);
   await p.page.locator('h1').first().waitFor({state:'visible',timeout:10000}).catch(()=>{});
   if(t.source==='pagesjaunes'){
     const reason=await blocked(p.page);

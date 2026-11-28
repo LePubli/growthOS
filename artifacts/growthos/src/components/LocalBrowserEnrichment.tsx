@@ -61,6 +61,9 @@ export function LocalBrowserEnrichment({
   const flight = useRef(false),
     retryAfter = useRef(0),
     stopped = useRef(""),
+    // Résultats refusés par l'API (HTTP 400) : au plus 2 envois par étape, au lieu
+    // d'une nouvelle tentative toutes les 15 s sans fin.
+    rejected = useRef<Record<string, number>>({}),
     callbacks = useRef({ onSaved });
   callbacks.current = { onSaved };
   useEffect(() => {
@@ -93,16 +96,36 @@ export function LocalBrowserEnrichment({
         if (current.status === "finished" && current.jobs.every((j) => j.acked))
           clearPreparation(current.runId);
         for (const job of current.jobs.filter(
-          (j) => j.state === "ready" && !j.acked && j.outcome,
+          (j) =>
+            j.state === "ready" &&
+            !j.acked &&
+            j.outcome &&
+            (rejected.current[j.id] || 0) < 2,
         )) {
-          const receipt = await apiClient.post<any>(
-            "/browser/jobs/" + job.id + "/device-result",
-            {
-              ...job.outcome,
-              runId: current.runId,
-              deviceId: current.deviceId,
-            },
-          );
+          let receipt: any;
+          try {
+            receipt = await apiClient.post<any>(
+              "/browser/jobs/" + job.id + "/device-result",
+              {
+                ...job.outcome,
+                runId: current.runId,
+                deviceId: current.deviceId,
+              },
+            );
+          } catch (e) {
+            if ((e as { status?: number })?.status !== 400) throw e;
+            rejected.current[job.id] = (rejected.current[job.id] || 0) + 1;
+            if (rejected.current[job.id] < 2) throw e;
+            if (alive)
+              setError(
+                "Le résultat local (" +
+                  job.source +
+                  ") a été refusé par le serveur : " +
+                  (e instanceof Error ? e.message : "données invalides") +
+                  " Relancez cette source.",
+              );
+            continue;
+          }
           const acknowledged = await localDeviceCommand("device-ack", {
             runId: current.runId,
             jobId: job.id,

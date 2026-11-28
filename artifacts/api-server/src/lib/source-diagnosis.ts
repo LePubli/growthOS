@@ -15,11 +15,13 @@ export function diagnoseSourceIssue(input: { source?: string | null; status?: st
     return { causeCode: 'SOURCE_RATE_LIMIT', certainty: 'observed', cause: `La source ${source} limite actuellement les requêtes.`, action: 'Attendre la période de réinitialisation, diminuer la fréquence et relancer seulement les fiches nécessaires.' };
   if (/cloudflare|captcha|challenge|vérification humaine|contrôle de sécurité/i.test(reason))
     return { causeCode: 'SOURCE_SECURITY_CHALLENGE', certainty: 'observed', cause: `Un contrôle de sécurité bloque la lecture automatisée de ${source}.`, action: 'Ouvrir la session du navigateur, effectuer manuellement la vérification autorisée, puis reprendre la collecte.' };
+  if (/politique du navigateur cloud/i.test(reason))
+    return { causeCode: 'BROWSER_POLICY_BLOCKED', certainty: 'observed', cause: `Le navigateur cloud a refusé d'ouvrir une page hors des domaines autorisés pour ${source}.`, action: 'Vérifier le domaine indiqué dans le message ; s’il appartient légitimement à la source, l’ajouter à la liste des domaines autorisés du worker (protocol.mjs) après revue.' };
   if (status === 401 || status === 403 || /accès refusé|forbidden|unauthorized|autorisation manquante|non autorisé/i.test(reason))
     return { causeCode: 'SOURCE_ACCESS_DENIED', certainty: 'likely', cause: `La source ${source} a refusé l'accès à cette opération.`, action: 'Vérifier les droits de la session, la configuration de la connexion et la disponibilité de la page publique ; ne pas contourner les protections.' };
   if (status === 408 || status === 504 || /timeout|timed out|aborted|délai|trop lent/i.test(reason))
     return { causeCode: 'SOURCE_TIMEOUT', certainty: 'likely', cause: `La source ${source} n'a pas répondu dans le délai prévu.`, action: 'Contrôler les temps de réponse et la connectivité, puis relancer après un délai.' };
-  if (/fetch failed|enotfound|econnrefused|eai_again|dns|network error|connexion réseau.*échoué|erreur réseau|réseau indisponible/i.test(reason))
+  if (/fetch failed|enotfound|econnrefused|eai_again|dns|net::err_|injoignable|network error|connexion réseau.*échoué|erreur réseau|réseau indisponible/i.test(reason))
     return { causeCode: 'SOURCE_NETWORK', certainty: 'likely', cause: `La connexion réseau vers ${source} ou le navigateur cloud a échoué.`, action: 'Vérifier le réseau du serveur, la résolution DNS, la disponibilité du conteneur et la configuration CLOUD_BROWSER_URL.' };
   if (/réponse navigateur invalide|invalid.*response|invalid json|contenu inattendu/i.test(reason))
     return { causeCode: 'SOURCE_INVALID_RESPONSE', certainty: 'observed', cause: `La réponse de ${source} ne correspond pas au format attendu par le collecteur.`, action: 'Examiner la version du collecteur et le format public de la page source ; corriger le lecteur avant de reprendre.' };

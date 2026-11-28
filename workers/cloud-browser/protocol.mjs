@@ -48,13 +48,44 @@ export function publicAddress(address){
   if(isIP(address)===6){const a=address.toLowerCase();return /^[23]/.test(a)&&!a.startsWith('2002:')&&!/^2001:(?:0:|db8:)/.test(a);}
   return false;
 }
-export async function publicRequest(value,resolver=lookup){
-  try{
-    const u=new URL(value);if(u.protocol!=='https:'||u.username||u.password||u.port)return false;
-    const host=u.hostname.toLowerCase();if(host==='localhost'||host.endsWith('.local')||host.endsWith('.internal')||isIP(host))return false;
-    const answers=await resolver(host,{all:true,verbatim:true});return answers.length>0&&answers.every(a=>publicAddress(a.address));
-  }catch{return false;}
+// Résolution DNS du contrôle d'adresse publique : une requête de page Google peut
+// déclencher des dizaines de sous-requêtes. Sans cache, chaque requête sollicitait
+// getaddrinfo (pool libuv limité) et un échec DNS passager suffisait à interrompre
+// la navigation principale. Seules les réponses réussies sont gardées 60 s ;
+// une erreur temporaire est réessayée une fois.
+const DNS_TTL_MS=60_000,DNS_MAX=500,DNS_TRANSIENT=new Set(['EAI_AGAIN','ETIMEOUT','ETIMEDOUT','ESERVFAIL','ECONNREFUSED','ECANCELLED']);
+const dnsCache=new Map();
+export async function cachedLookup(host,options,resolver=lookup,now=Date.now()){
+  const hit=dnsCache.get(host);if(hit&&hit.until>now)return hit.answers;
+  let answers;
+  try{answers=await resolver(host,options);}
+  catch(error){if(!DNS_TRANSIENT.has(error?.code))throw error;await new Promise(r=>setTimeout(r,250));answers=await resolver(host,options);}
+  if(Array.isArray(answers)&&answers.length){if(dnsCache.size>=DNS_MAX)dnsCache.clear();dnsCache.set(host,{answers,until:now+DNS_TTL_MS});}
+  return answers;
 }
+export function clearDnsCache(){dnsCache.clear();}
+/**
+ * Contrôle d'une requête du navigateur. Renvoie null si elle est autorisée, sinon le motif :
+ *  - invalid          : URL non HTTPS, identifiants, port ou hôte local ;
+ *  - dns_unavailable  : le nom de domaine n'a pas pu être résolu par le conteneur ;
+ *  - private_address  : le domaine pointe vers une adresse non publique (protection SSRF).
+ */
+export async function requestVerdict(value,resolver){
+  let host;
+  try{
+    const u=new URL(value);if(u.protocol!=='https:'||u.username||u.password||u.port)return 'invalid';
+    host=u.hostname.toLowerCase();if(host==='localhost'||host.endsWith('.local')||host.endsWith('.internal')||isIP(host))return 'invalid';
+  }catch{return 'invalid';}
+  let answers;
+  try{answers=resolver?await resolver(host,{all:true,verbatim:true}):await cachedLookup(host,{all:true,verbatim:true});}
+  catch{return 'dns_unavailable';}
+  if(!Array.isArray(answers)||!answers.length)return 'dns_unavailable';
+  return answers.every(a=>publicAddress(a.address))?null:'private_address';
+}
+export async function publicRequest(value,resolver){return await requestVerdict(value,resolver)===null;}
+// Codes d'arrêt Chromium choisis pour qu'une navigation refusée par la politique
+// ne soit plus confondue avec une panne réseau (net::ERR_FAILED, code par défaut).
+export const ABORT_CODES={domain:'blockedbyclient',invalid:'blockedbyclient',dns_unavailable:'namenotresolved',private_address:'addressunreachable'};
 export function actionInput(input){
   const event=input?.event;
   if(!event || !['click','text','key','scroll','back'].includes(event.type))throw new InputError('Action invalide');
