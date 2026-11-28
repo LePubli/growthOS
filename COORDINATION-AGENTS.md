@@ -442,6 +442,10 @@ Branche `claude/project-thread-i6xqwe` repartie de `9c3f524` (PR85 fusionnée). 
 Reste connu, hors périmètre de ce correctif : les notifications et signaux génériques (`notifications`, `signals`) peuvent contenir le nom de la cible sans lien vers la campagne. Ce point sera traité avec le lot des notifications. Tests : `scripts/test-ereputation.mjs` passe à 72 contrôles. Aucun déploiement DockPanel par l'agent.
 
 
+## Agent F — réception locale PagesJaunes et file indépendante (28/11/2026)
+
+Incident utilisateur sur Plombeo : 1/5 reçu, Pappers enregistré, PagesJaunes rejeté « Capture locale invalide », les sources suivantes restent à synchroniser. Prise en charge sur `fix/local-sync-isolation`, base `a3740d9`. Le profil PagesJaunes était dupliqué au niveau racine, incompatible avec le schéma strict. Corriger le payload du connecteur 0.12.1 et accepter les seules métadonnées redondantes de 0.12.0 côté API pour récupérer la file existante sans nouvelle lecture. Isoler les échecs de réception par source ; conserver les captures non acquittées. Aucun CSS, métier e-réputation ou DockPanel modifié. Tests de régression API et React à valider avant nouveau feu vert ; notes conservées jusqu’à autorisation finale production.
+
 ### Agent 3 — lot 1 validé, lot 2 « veille » (28/11/2026)
 
 **Lot 1 e-réputation validé en recette réelle par le propriétaire le 28/11/2026** (création, historique, pause, suppression avec purge des données personnelles). Registre §13 mis à jour (REP-01 à REP-03 : L/T+U).
@@ -474,3 +478,5 @@ Contenu : sentiment par IA (fournisseur de l'agence, repli local, correction man
 **À l'attention de l'agent 1 :** nouveau composant `plugins/ereputation/AlertsPanels.tsx` (score expliqué avec courbe recharts, alertes, plan de crise, e-mails, brouillon de réponse) intégré dans `WatchPage.tsx` ; `CampaignsPage.tsx` : lien « Pourquoi ce score ? » sous le score et libellés d'historique du plan de crise. Variables de thème existantes uniquement, **aucun CSS, thème, menu ni tableau de bord modifié**.
 
 Tests : `scripts/test-ereputation-alerts.mjs` (73 contrôles, PostgreSQL 16, faux navigateur, faux Google Actualités, faux fournisseur IA compatible OpenAI, e-mails en mode journal), `scripts/test-ereputation-ui.mjs` étendu, lots 1 (72) et 2 (59) toujours verts, `smoke-wizard.mjs` complet vert en local, TypeScript API/Web verts. Le point « notifications et signaux génériques contenant le nom de la cible » laissé ouvert au lot 1 est traité. Aucun déploiement DockPanel par l'agent. Notes conservées jusqu'à l'autorisation explicite du lancement final en production.
+
+PR89 synchronisée avec `2758a44` (lots e-réputation 2 et 3), fichiers métier de l’agent R identiques à cette base. TypeScript API/Web, exécuteur Chrome, diagnostics, rendu SSR e-réputation et **493 contrôles PostgreSQL CRM** verts ; scénario React de refus isolé et récupération ajouté (21 parcours). Publication/recette réelle à confirmer après CI, aucun DockPanel.

@@ -1,6 +1,6 @@
 # Collecte depuis le navigateur utilisateur
 
-Lot fonctionnel du 28/11/2026, version de base extension **0.12.0**. État : pilote implémenté, testé localement et soumis en PR84 ; contrôles de livraison en cours. Aucune acceptation fournisseur/Chrome utilisateur ni disponibilité générale déclarée par ce document.
+Lot fonctionnel du 28/11/2026, version de base extension **0.12.1**. État : pilote implémenté, testé localement et soumis en PR84 ; contrôles de livraison en cours. Aucune acceptation fournisseur/Chrome utilisateur ni disponibilité générale déclarée par ce document.
 
 ## Parcours du pilote
 
@@ -51,3 +51,9 @@ Un lot expiré ou remplacé ne peut pas écraser le nouveau. Un résultat d’un
 Références Chrome : [permissions activeTab](https://developer.chrome.com/docs/extensions/develop/concepts/activeTab), [permissions facultatives](https://developer.chrome.com/docs/extensions/reference/api/permissions), [cycle de vie MV3](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle). Les permissions d’hôte doivent être vérifiées avant injection ; un bouton de page GrowthOS n’est pas présenté comme une permission fournisseur déjà obtenue. La progression est persistée pour supporter l’arrêt du service worker MV3.
 
 Déploiement réservé au propriétaire : quatre images du même SHA **et** nouveau ZIP extension. Aucun changement de réseau Docker ou proxy résidentiel nécessaire.
+
+## Correctif de réception 0.12.1
+
+Retour utilisateur Plombeo du 28/11 : Pappers reçu, capture PagesJaunes refusée et autres sources bloquées à 1/5. Les métadonnées du profil PagesJaunes étaient dupliquées à la racine, incompatible avec le schéma strict. Le nouveau connecteur n’envoie que les champs métier à la racine, avec le profil complet imbriqué. L’API récupère aussi ce format exact de 0.12.0 déjà conservé dans Chrome, sans nouvelle lecture ; les champs inconnus, URL et identités incohérentes restent refusés.
+
+Une erreur de réception est désormais attachée à sa source et n’empêche plus les autres résultats d’être reçus. Les captures refusées restent dans Chrome, avec un bouton de nouvel essai. Après redéploiement Web/API, recharger la fiche et choisir **Réessayer la synchronisation** ; ne pas lancer un nouvel enrichissement ni effacer l’extension avant cette récupération. L’événement `DEVICE_CAPTURE_INVALID` trace les champs refusés sans leurs valeurs. Recette fournisseur réelle à refaire après livraison.
