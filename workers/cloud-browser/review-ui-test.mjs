@@ -30,7 +30,7 @@ try{
    await page.goto(origin+'/prospects/10000000-0000-4000-8000-000000000001?view=enrichments&scenario='+scenario);
    const local=page.getByRole('region',{name:'Collecte sur cet appareil'});await local.waitFor();
    await local.getByRole('button',{name:'Reprendre les sources sur cet appareil',exact:true}).click();
-   if(scenario==='device_plan_retry'){await local.getByRole('alert').waitFor();await local.getByRole('button',{name:'Reprendre les sources sur cet appareil',exact:true}).click();assert.equal(await page.evaluate(()=>new Set(window.__devicePlanRuns).size),1,'Le lot reste identique après une réponse de préparation perdue');}
+   if(scenario==='device_plan_retry'){await local.getByRole('alert').first().waitFor();await local.getByRole('button',{name:'Reprendre les sources sur cet appareil',exact:true}).click();assert.equal(await page.evaluate(()=>new Set(window.__devicePlanRuns).size),1,'Le lot reste identique après une réponse de préparation perdue');}
    await local.getByText(/Autorisation requise dans le connecteur/).waitFor();
    assert.equal(await page.evaluate(()=>window.__reviewCalls.device),0,'Aucun résultat serveur avant lecture locale');
    if(scenario==='device_navigation'){await page.evaluate(()=>{history.pushState(null,'','/prospects/10000000-0000-4000-8000-000000000004?view=enrichments&scenario=device_navigation');window.dispatchEvent(new PopStateEvent('popstate'));});await page.getByRole('heading',{name:'Prospect suivant',exact:true}).waitFor();const next=page.getByRole('region',{name:'Collecte sur cet appareil'});assert(await next.getByRole('button',{name:'Reprendre les sources sur cet appareil',exact:true}).isEnabled());assert.equal(await next.getByRole('button',{name:'Arrêter la collecte locale',exact:true}).count(),0,'La nouvelle fiche ne conserve pas les commandes d’arrêt du prospect précédent');assert.equal(await page.evaluate(()=>window.__deviceRun().prospect.id),'10000000-0000-4000-8000-000000000001');assert.deepEqual(errors,[]);await page.close();console.log('✓ Local device React scenario: navigation between prospects');continue;}
@@ -49,7 +49,7 @@ try{
     assert.deepEqual(errors,[]);await page.close();console.log('✓ Local device React scenario: independent source failure and retained capture recovery');continue;
    }
    if(scenario==='device_server_retry'){
-    await local.getByRole('alert').waitFor();assert.equal(await page.evaluate(()=>window.__deviceRun().jobs[0].acked),false,'Une panne serveur ne libère pas la capture');
+    await local.getByRole('alert').first().waitFor();assert.equal(await page.evaluate(()=>window.__deviceRun().jobs[0].acked),false,'Une panne serveur ne libère pas la capture');
     await local.getByRole('button',{name:'Réessayer la synchronisation'}).click();
    }
    await local.getByText(/1\/1 résultat/).waitFor({timeout:20000});
