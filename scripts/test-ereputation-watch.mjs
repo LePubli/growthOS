@@ -373,6 +373,23 @@ try {
     "Dernière requête reçue : passage clôturé (bilan recalculé)", { status: finished.status, stats: finished.stats });
   check((await request("GET", `/ereputation/watch/device-tasks`, undefined, token)).body.tasks.length === 0, "Plus aucune requête en attente du PC");
 
+  // Une source cloud attend une vérification (PagesJaunes) pendant que Google attend le PC.
+  worker.phase = 1;
+  await request("POST", `/ereputation/campaigns/${cid}/watch/run`, {}, token);
+  const mixed = await waitRun(cid, token);
+  const mixedSerp = mixed.steps.map((x, i) => ({ ...x, index: i })).filter(x => x.type === "serp");
+  check(mixed.status === "awaiting_user" && mixedSerp.every(x => x.status === "awaiting_device"), "Vérification cloud et requêtes du PC en attente en même temps", mixed.steps.map(x => [x.source, x.status]));
+  // 12 envois simultanés de la même requête (pool de 10 connexions) : un seul accepté, l'API reste disponible.
+  const burst = await Promise.all(Array.from({ length: 12 }, () => request("POST", `/ereputation/watch/device-tasks/result`,
+    { runId: mixed.id, stepIndex: mixedSerp[0].index, query: mixedSerp[0].query, status: "completed", results: [{ url: "https://r1.example/a", title: "Acme", position: 1 }] }, token)));
+  check(burst.filter(r => r.status === 200).length === 1 && burst.filter(r => r.status === 409).length === 11, "Envois simultanés : un seul enregistré, les autres refusés (409), aucun blocage du pool", burst.map(r => r.status));
+  for (const x of mixedSerp.slice(1)) await request("POST", `/ereputation/watch/device-tasks/result`, { runId: mixed.id, stepIndex: x.index, query: x.query, status: "completed", results: [] }, token);
+  const mixedAfter = (await request("GET", `/ereputation/campaigns/${cid}/watch/runs`, undefined, token)).body.find(r => r.id === mixed.id);
+  check(mixedAfter.status === "awaiting_user" && mixedAfter.stats.awaitingDevice === 0 && mixedAfter.stats.completed === mixed.stats.completed + mixedSerp.length,
+    "Résultats du PC pris en compte dans le bilan malgré la vérification cloud en attente", mixedAfter.stats);
+  check((await request("POST", `/ereputation/watch/runs/${mixed.id}/cancel`, {}, token)).status === 200, "Passage mixte annulé");
+  worker.phase = 3;
+
   // Une nouvelle veille remplace les requêtes encore en attente de la précédente.
   await request("POST", `/ereputation/campaigns/${cid}/watch/run`, {}, token);
   const older = await waitRun(cid, token);

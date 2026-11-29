@@ -237,14 +237,17 @@ export class WatchService {
 
   /** Reprend les étapes en attente ou en échec (après un contrôle de sécurité effectué dans le navigateur). */
   async resume(runId: string, tenantId: string) {
-    const run = await this.runOf(runId, tenantId);
-    if (!["awaiting_user", "awaiting_device", "partial", "failed"].includes(run.status)) throw new CampaignError("Cette veille ne peut pas être reprise", 409);
-    const steps = (run.steps as WatchStep[]).map(s => ["awaiting_user", "failed"].includes(s.status) ? { ...s, status: "pending" as const, message: null, deviceSince: undefined } : s);
     try {
-      const { rows } = await pool.query(
-        `UPDATE erep_watch_runs SET status = 'queued', steps = $3, not_before = NOW(), attempts = 0, finished_at = NULL, message = NULL
-          WHERE id = $1 AND tenant_id = $2 RETURNING *`, [runId, tenantId, JSON.stringify(steps)]);
-      return this.toRun(rows[0]);
+      // Lecture et écriture sous le verrou du passage : un résultat du PC reçu pendant la reprise n'est pas perdu.
+      return await this.locked(runId, async (client, run) => {
+        if (!run || run.tenant_id !== tenantId) throw new CampaignError("Veille introuvable", 404);
+        if (!["awaiting_user", "awaiting_device", "partial", "failed"].includes(run.status)) throw new CampaignError("Cette veille ne peut pas être reprise", 409);
+        const steps = (run.steps as WatchStep[]).map(s => ["awaiting_user", "failed"].includes(s.status) ? { ...s, status: "pending" as const, message: null, deviceSince: undefined } : s);
+        const { rows } = await client.query(
+          `UPDATE erep_watch_runs SET status = 'queued', steps = $3, not_before = NOW(), attempts = 0, finished_at = NULL, message = NULL
+            WHERE id = $1 AND tenant_id = $2 RETURNING *`, [runId, tenantId, JSON.stringify(steps)]);
+        return this.toRun(rows[0]);
+      });
     } catch (error: any) {
       if (error?.code === "23505") throw new CampaignError("Une autre veille est déjà en cours pour cette campagne", 409);
       throw error;
@@ -412,6 +415,11 @@ export class WatchService {
    *  failed       : lecture impossible, l'étape passe en échec avec le message du PC.
    */
   async submitDeviceResult(tenantId: string, input: DeviceSerpInput) {
+    // Campagne lue avant le verrou : la transaction n'emprunte ensuite aucune autre connexion du pool.
+    const owner = (await pool.query(`SELECT campaign_id FROM erep_watch_runs WHERE id = $1 AND tenant_id = $2`, [input.runId, tenantId])).rows[0];
+    if (!owner) throw new CampaignError("Veille introuvable", 404);
+    const campaign = await campaignService.getCampaign(owner.campaign_id, tenantId);
+    if (!campaign) throw new CampaignError("Campagne introuvable", 404);
     const outcome = await this.locked(input.runId, async (client, row) => {
       if (!row || row.tenant_id !== tenantId) throw new CampaignError("Veille introuvable", 404);
       if (row.status === "cancelled") throw new CampaignError("Cette veille a été annulée", 409);
@@ -419,14 +427,11 @@ export class WatchService {
       const step = steps[input.stepIndex];
       if (!step || step.type !== "serp" || step.query !== input.query) throw new CampaignError("Requête introuvable dans cette veille", 404);
       if (step.status !== "awaiting_device") throw new CampaignError("Cette requête n'attend plus le PC (déjà traitée, expirée ou remplacée)", 409);
-      const campaign = await campaignService.getCampaign(row.campaign_id, tenantId);
-      if (!campaign) throw new CampaignError("Campagne introuvable", 404);
       const now = new Date().toISOString();
       const baseline = !(await client.query(`SELECT 1 FROM erep_serp_collections WHERE campaign_id = $1 AND run_id <> $2 LIMIT 1`, [row.campaign_id, row.id])).rows[0];
       if (input.status === "completed") {
-        // Relevés écrits hors transaction (le verrou NO KEY UPDATE laisse passer leurs clés étrangères) :
-        // un nouvel envoi après une erreur remplace simplement le relevé de cette requête.
-        const stored = await this.storeSerp(row, campaign, step, (input.results ?? []).map(r => ({ url: r.url, title: r.title ?? undefined, snippet: r.snippet ?? undefined, position: r.position })), baseline);
+        // Relevé écrit dans la même transaction que le statut de l'étape (aucune autre connexion empruntée).
+        const stored = await this.storeSerp(row, campaign, step, (input.results ?? []).map(r => ({ url: r.url, title: r.title ?? undefined, snippet: r.snippet ?? undefined, position: r.position })), baseline, client);
         Object.assign(step, stored, { status: "completed", message: null, via: "device", finishedAt: now });
       } else if (input.status === "awaiting_user") {
         step.message = String(input.message || "Google a demandé une vérification sur le PC : validez-la dans l'onglet Google ouvert, puis relancez.").slice(0, 300);
@@ -434,14 +439,8 @@ export class WatchService {
         Object.assign(step, { status: "failed", via: "device", finishedAt: now,
           message: String(input.message || "Lecture Google impossible sur le PC.").slice(0, 300) });
       }
-      const fields: Record<string, unknown> = { steps };
-      const finishing = row.status === "awaiting_device" && !steps.some(s => s.status === "awaiting_device" || s.status === "pending");
-      if (row.status === "awaiting_device" || finishing) {
-        Object.assign(fields, summarizeSteps(steps, baseline), finishing ? { finished_at: new Date() } : {});
-      }
-      const keys = Object.keys(fields);
-      await client.query(`UPDATE erep_watch_runs SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(", ")} WHERE id = $1`,
-        [row.id, ...keys.map(k => (k === "steps" || k === "stats") ? JSON.stringify(fields[k]) : fields[k])]);
+      const { fields, finishing } = this.idleSummary(row, steps, baseline);
+      await this.writeRun(client, row.id, fields);
       return { row, step, finishing, fields };
     });
     logger.info({ runId: input.runId, stepIndex: input.stepIndex, status: outcome.step.status, items: outcome.step.items ?? 0 }, "E-rep device SERP result");
@@ -460,13 +459,10 @@ export class WatchService {
         const steps = row.steps as WatchStep[];
         const count = expireDeviceSteps(steps, now);
         if (!count) return null;
-        const fields: Record<string, unknown> = { steps };
-        if (row.status === "awaiting_device") Object.assign(fields, summarizeSteps(steps, !!row.stats?.baseline), { finished_at: now });
-        const keys = Object.keys(fields);
-        await client.query(`UPDATE erep_watch_runs SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(", ")} WHERE id = $1`,
-          [id, ...keys.map(k => (k === "steps" || k === "stats") ? JSON.stringify(fields[k]) : fields[k])]);
+        const { fields, finishing } = this.idleSummary(row, steps, !!row.stats?.baseline, now);
+        await this.writeRun(client, id, fields);
         expired += count;
-        return { row, fields, finishing: row.status === "awaiting_device" && fields.status !== "awaiting_device" };
+        return { row, fields, finishing };
       });
       if (done?.finishing) await this.afterRun(id, done.row.campaign_id, done.row.tenant_id, done.fields as { status?: string });
     }
@@ -484,13 +480,31 @@ export class WatchService {
         if (!row) return;
         const steps = row.steps as WatchStep[];
         if (!supersedeDeviceSteps(steps)) return;
-        const fields: Record<string, unknown> = { steps };
-        if (row.status === "awaiting_device") Object.assign(fields, summarizeSteps(steps, !!row.stats?.baseline), { finished_at: new Date() });
-        const keys = Object.keys(fields);
-        await client.query(`UPDATE erep_watch_runs SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(", ")} WHERE id = $1`,
-          [id, ...keys.map(k => (k === "steps" || k === "stats") ? JSON.stringify(fields[k]) : fields[k])]);
+        await this.writeRun(client, id, this.idleSummary(row, steps, !!row.stats?.baseline).fields);
       });
     }
+  }
+
+  /**
+   * Après une modification d'étapes du PC hors exécution (résultat, expiration, remplacement) :
+   * bilan recalculé si le passage est au repos (ni en file, ni en cours, ni annulé), y compris
+   * quand une source cloud attend une vérification. finishing = plus aucune requête n'attend
+   * le PC ni le cloud : analyse IA, score et alertes sont alors relancés.
+   */
+  private idleSummary(row: any, steps: WatchStep[], baseline: boolean, now = new Date()) {
+    const fields: Record<string, unknown> = { steps };
+    if (["queued", "running", "cancelled"].includes(row.status)) return { fields, finishing: false };
+    const summary = summarizeSteps(steps, baseline);
+    Object.assign(fields, summary);
+    if (row.status === "awaiting_device" && summary.status !== "awaiting_device") fields.finished_at = now;
+    const finishing = !steps.some(s => s.status === "awaiting_device" || s.status === "pending");
+    return { fields, finishing };
+  }
+
+  private async writeRun(client: { query: typeof pool.query }, id: string, fields: Record<string, unknown>) {
+    const keys = Object.keys(fields);
+    await client.query(`UPDATE erep_watch_runs SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(", ")} WHERE id = $1`,
+      [id, ...keys.map(k => (k === "steps" || k === "stats") ? JSON.stringify(fields[k]) : fields[k])]);
   }
 
   private async profileFor(tenantId: string, source: string): Promise<string | null> {
@@ -522,8 +536,8 @@ export class WatchService {
       : { ...stored, status: "completed", message: null };
   }
 
-  private async upsertMention(run: any, m: { kind: "serp" | "review" | "news"; source: string; fingerprint: string; url: string | null; title: string | null; excerpt: string | null; publishedAt?: string | null; sentiment: string; score: number; baseline: boolean; critical?: boolean }): Promise<{ inserted: boolean; id: string }> {
-    const { rows } = await pool.query(
+  private async upsertMention(run: any, m: { kind: "serp" | "review" | "news"; source: string; fingerprint: string; url: string | null; title: string | null; excerpt: string | null; publishedAt?: string | null; sentiment: string; score: number; baseline: boolean; critical?: boolean }, db: { query: typeof pool.query } = pool): Promise<{ inserted: boolean; id: string }> {
+    const { rows } = await db.query(
       `INSERT INTO erep_mentions (tenant_id, campaign_id, run_id, kind, source, fingerprint, url, title, excerpt, published_at, sentiment, score, baseline, severity)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
        ON CONFLICT (campaign_id, fingerprint) DO UPDATE SET last_seen_at = NOW()
@@ -533,23 +547,24 @@ export class WatchService {
     return { inserted: !!rows[0]?.inserted, id: rows[0].id };
   }
 
-  private async storeSerp(run: any, campaign: Campaign, step: WatchStep, results: Array<{ url: string; title?: string; snippet?: string; position: number }>, baseline: boolean) {
+  private async storeSerp(run: any, campaign: Campaign, step: WatchStep, results: Array<{ url: string; title?: string; snippet?: string; position: number }>, baseline: boolean,
+    db: { query: typeof pool.query } = pool) {
     const clean = results.filter(r => typeof r?.url === "string" && /^https?:\/\//.test(r.url) && Number.isInteger(r.position)).slice(0, 100);
     // Le relevé précédent est lu dans les collectes (un relevé vide réussi compte aussi).
-    const previousRun = (await pool.query(
+    const previousRun = (await db.query(
       `SELECT run_id FROM erep_serp_collections WHERE campaign_id = $1 AND engine = $2 AND query = $3 AND run_id <> $4 ORDER BY captured_at DESC LIMIT 1`,
       [run.campaign_id, step.source, step.query, run.id])).rows[0]?.run_id;
-    const previous = previousRun ? (await pool.query(`SELECT url, position FROM erep_serp_snapshots WHERE run_id = $1 AND engine = $2 AND query = $3`, [previousRun, step.source, step.query])).rows : [];
-    const seenBefore = new Set((await pool.query(`SELECT DISTINCT url FROM erep_serp_snapshots WHERE campaign_id = $1 AND engine = $2 AND query = $3 AND run_id <> $4`,
+    const previous = previousRun ? (await db.query(`SELECT url, position FROM erep_serp_snapshots WHERE run_id = $1 AND engine = $2 AND query = $3`, [previousRun, step.source, step.query])).rows : [];
+    const seenBefore = new Set((await db.query(`SELECT DISTINCT url FROM erep_serp_snapshots WHERE campaign_id = $1 AND engine = $2 AND query = $3 AND run_id <> $4`,
       [run.campaign_id, step.source, step.query, run.id])).rows.map(r => normalUrl(r.url)));
-    await pool.query(`DELETE FROM erep_serp_snapshots WHERE run_id = $1 AND engine = $2 AND query = $3`, [run.id, step.source, step.query]);
-    await pool.query(
+    await db.query(`DELETE FROM erep_serp_snapshots WHERE run_id = $1 AND engine = $2 AND query = $3`, [run.id, step.source, step.query]);
+    await db.query(
       `INSERT INTO erep_serp_collections (campaign_id, run_id, engine, query, depth, result_count) VALUES ($1,$2,$3,$4,$5,$6)
        ON CONFLICT (run_id, engine, query) DO UPDATE SET depth = EXCLUDED.depth, result_count = EXCLUDED.result_count, captured_at = NOW()`,
       [run.campaign_id, run.id, step.source, step.query, run.depth, clean.length]);
     let newItems = 0, moved = 0;
     for (const r of clean) {
-      await pool.query(`INSERT INTO erep_serp_snapshots (campaign_id, run_id, engine, query, position, url, title, snippet) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      await db.query(`INSERT INTO erep_serp_snapshots (campaign_id, run_id, engine, query, position, url, title, snippet) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
         [run.campaign_id, run.id, step.source, step.query, r.position, r.url.slice(0, 1000), r.title?.slice(0, 300) ?? null, r.snippet?.slice(0, 600) ?? null]);
       const key = normalUrl(r.url);
       const before = previous.find(p => normalUrl(p.url) === key);
@@ -557,7 +572,7 @@ export class WatchService {
       if (previousRun && !seenBefore.has(key)) newItems++;
       const sentiment = sentimentAnalyzer.analyzeText(`${r.title ?? ""} ${r.snippet ?? ""}`);
       await this.upsertMention(run, { kind: "serp", source: step.source, fingerprint: `url:${sha(key)}`, url: r.url, title: r.title ?? null, excerpt: r.snippet ?? null,
-        sentiment: sentiment.sentiment, score: sentiment.score, baseline, critical: sentiment.critical });
+        sentiment: sentiment.sentiment, score: sentiment.score, baseline, critical: sentiment.critical }, db);
     }
     const currentKeys = new Set(clean.map(r => normalUrl(r.url)));
     // Comparaison limitée à la profondeur lue (un top 50 n'est pas comparé au-delà d'un top 20).
@@ -568,7 +583,7 @@ export class WatchService {
       let host = ""; try { host = new URL(campaign.targetUrl).hostname.replace(/^www\./, ""); } catch { /* URL cible invalide */ }
       if (host) {
         const own = clean.find(r => { try { const h = new URL(r.url).hostname.replace(/^www\./, ""); return h === host || h.endsWith("." + host); } catch { return false; } });
-        await pool.query(`INSERT INTO erep_serp_tracking (campaign_id, keyword, position, url) VALUES ($1,$2,$3,$4)`,
+        await db.query(`INSERT INTO erep_serp_tracking (campaign_id, keyword, position, url) VALUES ($1,$2,$3,$4)`,
           [run.campaign_id, `${step.source === "bing" ? "Bing · " : ""}${step.query}`.slice(0, 200), own?.position ?? null, own?.url ?? null]);
       }
     }
