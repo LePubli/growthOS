@@ -1,10 +1,22 @@
-# Connecter GrowthOS à son navigateur — connecteur multisource 0.12.1
+# Connecter GrowthOS à son navigateur — connecteur multisource 0.13.0
 
 Ce connecteur fonctionne avec **Chrome ou Edge sur ordinateur**. Il garde les recherches et les éventuelles sessions des sites consultés **dans votre propre navigateur**, sans transmettre de mot de passe ni de cookie à GrowthOS. Il ne modifie ni DockPanel ni les autres conteneurs.
 
 ## Reprise automatique sur cet appareil (0.12.1)
 
 Depuis la fiche prospect → Enrichissements, le nouveau bouton reprend les tâches navigateur du dernier bilan. Autoriser le lot dans l’écran Chrome dédié, puis suivre la lecture et la synchronisation dans GrowthOS. Le pilote concerne six sources prises en charge, sur ordinateur ; aucun accès garanti aux sites qui refusent la collecte. Mettre à jour l’extension et le Web/API. Voir [parcours, limites et recette](COLLECTE-NAVIGATEUR-UTILISATEUR.md).
+
+## Veille e-réputation : requêtes Google sur ce PC (0.13.0)
+
+Depuis le VPS, Google affiche un contrôle de sécurité au navigateur cloud que personne ne peut valider. En mode Google « PC » (réglage de la veille d'une campagne), les requêtes Google de la veille sont exécutées par l'extension dans votre Chrome :
+
+- la page GrowthOS ouverte confie les requêtes en attente à l'extension (actions `erep-begin`, `erep-get`, `erep-ack`, `erep-cancel`, `erep-show`), puis envoie les résultats à l'API et les acquitte ; l'extension ne détient aucun jeton GrowthOS ;
+- l'autorisation google.com (facultative) est demandée une seule fois, sur la page « Veille Google sur ce PC » de l'extension ;
+- les recherches s'ouvrent dans **un seul onglet en arrière-plan**, une toutes les 20 à 40 secondes, avec les pages suivantes jusqu'à la profondeur demandée (top 20 ou 50) ; la prospection garde la priorité sur Chrome ;
+- si Google affiche une vérification ou un consentement, l'onglet passe au premier plan : **c'est vous qui la validez**, l'extension ne clique rien. La lecture reprend ensuite d'elle-même ; sans action sous 10 minutes, la requête est renvoyée « à faire » ;
+- seuls les résultats organiques visibles sont lus, avec le même lecteur que le navigateur cloud (`erep-serp.js`, copie contrôlée par `scripts/test-erep-extension.mjs`).
+
+L'écran Veille de GrowthOS (étape 3) ajoute le bouton qui lance ces requêtes.
 
 ## Import direct et fusion des sources
 
@@ -28,7 +40,7 @@ Cette fusion fonctionne également lorsqu'une recherche multisource est importé
 6. Ouvrir [GrowthOS – Trouver des entreprises](https://agile.le-publicitaire.fr/sourcing), **actualiser la page**.
 7. Cliquer sur **Connecter cet appareil**. L'indicateur devient **Connecté** si l'extension répond.
 
-> Pour notre installation locale actuelle : remplacez tous les fichiers du dossier de l'extension, cliquez sur **Actualiser** sous l’extension dans `chrome://extensions`, vérifiez la version **0.12.1** (ou 0.12.1.N pour le ZIP CI), puis actualisez GrowthOS. Le Chrome Web Store reste une option ultérieure.
+> Pour notre installation locale actuelle : remplacez tous les fichiers du dossier de l'extension, cliquez sur **Actualiser** sous l’extension dans `chrome://extensions`, vérifiez la version **0.13.0** (ou 0.13.0.N pour le ZIP CI), puis actualisez GrowthOS. Le Chrome Web Store reste une option ultérieure.
 
 ### Utilisation multisource
 

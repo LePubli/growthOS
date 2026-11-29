@@ -1042,7 +1042,7 @@ chrome.tabs.onActivated?.addListener(async info=>{
 });
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
-  if(String(message?.action||'').startsWith('device-'))return false;
+  if(/^(?:device|erep)-/.test(String(message?.action||'')))return false;
   let origin;
   try { origin = new URL(sender.url || '').origin; } catch {}
   const fromPopup=typeof sender.url==='string' && sender.url.startsWith(chrome.runtime.getURL(''));
@@ -1105,3 +1105,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 });
 
 importScripts("device-runner.js");
+// Veille e-réputation (agent 3) : requêtes Google exécutées dans ce Chrome.
+importScripts("erep-serp.js");
+importScripts("erep-runner.js");
