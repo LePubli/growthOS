@@ -7,7 +7,7 @@ import { purgeExpiredPersonCampaigns } from "../../../lib/plugin-ereputation/Ret
 import { strategyEngine } from "../../../lib/plugin-ereputation/StrategyEngine";
 import { sentimentAnalyzer } from "../../../lib/plugin-ereputation/SentimentAnalyzer";
 import { logger } from "../../../lib/logger";
-import { watchService, kickErepWatch, WATCH_ENGINES } from "../../../lib/plugin-ereputation/WatchService";
+import { watchService, kickErepWatch, WATCH_ENGINES, GOOGLE_MODES, type DeviceSerpResult } from "../../../lib/plugin-ereputation/WatchService";
 import { parisDay } from "../../../lib/plugin-ereputation/CampaignService";
 import { explainScore } from "../../../lib/plugin-ereputation/ScoreModel";
 import { alertService, DEFAULT_RULES } from "../../../lib/plugin-ereputation/AlertService";
@@ -285,6 +285,7 @@ const watchSchema = z.object({
   frequency: z.enum(["off", "daily", "weekly"]),
   dailyDepth: z.number().int().min(10).max(100),
   weeklyDepth: z.number().int().min(10).max(100),
+  googleMode: z.enum(GOOGLE_MODES),
 }).partial().strict();
 
 /* GET /ereputation/campaigns/:id/watch — réglages, requêtes générées, profils navigateur, dernier passage */
@@ -331,6 +332,59 @@ for (const action of ["resume", "cancel"] as const) {
     } catch (error) { fail(res, error, "Action sur la veille impossible"); }
   });
 }
+
+// ── Mode PC : requêtes Google exécutées par Chrome sur le poste de l'agence ──
+/**
+ * Résultats lus par l'extension : les entrées mal formées sont écartées une à une
+ * (jamais de 400 pour un lien illisible), au plus 100 résultats.
+ */
+function deviceSerpResults(raw: unknown): DeviceSerpResult[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DeviceSerpResult[] = [];
+  const seen = new Set<string>();
+  for (const item of raw.slice(0, 150)) {
+    const r = item as Record<string, unknown> | null;
+    if (!r || typeof r.url !== "string" || r.url.length > 1000) continue;
+    let parsed: URL;
+    try { parsed = new URL(r.url); } catch { continue; }
+    if (!/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) continue;
+    const position = Number(r.position);
+    if (!Number.isInteger(position) || position < 1 || position > 100 || seen.has(parsed.href)) continue;
+    seen.add(parsed.href);
+    const text = (v: unknown, max: number) => typeof v === "string" && v.trim() ? v.replace(/\s+/g, " ").trim().slice(0, max) : null;
+    out.push({ url: parsed.href, title: text(r.title, 300), snippet: text(r.snippet, 600), position });
+    if (out.length >= 100) break;
+  }
+  return out;
+}
+
+const deviceResultSchema = z.object({
+  runId: z.string().regex(/^[0-9a-f-]{36}$/i, "identifiant de veille attendu"),
+  stepIndex: z.number().int().min(0).max(500),
+  query: z.string().max(400),
+  status: z.enum(["completed", "awaiting_user", "failed"]),
+  results: z.unknown().optional().transform(deviceSerpResults),
+  message: z.string().max(2000).nullish().transform(v => v ? v.slice(0, 300) : null),
+});
+
+/* GET /ereputation/watch/device-tasks?campaignId= — requêtes Google en attente du PC */
+router.get("/watch/device-tasks", async (req, res) => {
+  const parsed = z.object({ campaignId: z.string().uuid().optional(), limit: z.coerce.number().int().min(1).max(200).optional() }).safeParse(req.query);
+  if (!parsed.success) { invalid(res, parsed.error); return; }
+  try { res.json({ tasks: await watchService.listDeviceTasks(req.auth!.tenantId, parsed.data) }); }
+  catch (error) { fail(res, error, "Lecture des requêtes en attente du PC impossible"); }
+});
+
+/* POST /ereputation/watch/device-tasks/result { runId, stepIndex, query, status, results?, message? } */
+router.post("/watch/device-tasks/result", async (req, res) => {
+  const parsed = deviceResultSchema.safeParse(req.body);
+  if (!parsed.success) {
+    logger.warn({ issues: parsed.error.issues.slice(0, 5).map(i => ({ path: i.path.join("."), code: i.code })) }, "E-rep device SERP result rejected");
+    invalid(res, parsed.error); return;
+  }
+  try { res.json(await watchService.submitDeviceResult(req.auth!.tenantId, parsed.data)); }
+  catch (error) { fail(res, error, "Enregistrement du résultat du PC impossible"); }
+});
 
 /* GET /ereputation/campaigns/:id/mentions?status=new|qualified|ignored&kind=serp|review|news */
 router.get("/campaigns/:id/mentions", async (req, res) => {

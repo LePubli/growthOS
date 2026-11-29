@@ -287,8 +287,23 @@ CREATE TABLE IF NOT EXISTS erep_email_log (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_erep_email_period ON erep_email_log(tenant_id, kind, period_key) WHERE kind IN ('daily','weekly');
 `;
 
+/**
+ * Veille Google exécutée par Chrome sur le PC de l'agence (29/11/2026).
+ * google_mode = 'device' : les requêtes Google attendent le PC (étape « awaiting_device »)
+ * au lieu du navigateur cloud ; un passage peut donc rester « awaiting_device ».
+ */
+const SQL_EREPUTATION_DEVICE_SERP = `
+ALTER TABLE erep_watch_settings ADD COLUMN IF NOT EXISTS google_mode TEXT NOT NULL DEFAULT 'cloud';
+ALTER TABLE erep_watch_settings DROP CONSTRAINT IF EXISTS erep_watch_settings_google_mode_check;
+ALTER TABLE erep_watch_settings ADD CONSTRAINT erep_watch_settings_google_mode_check CHECK (google_mode IN ('cloud','device'));
+ALTER TABLE erep_watch_runs DROP CONSTRAINT IF EXISTS erep_watch_runs_status_check;
+ALTER TABLE erep_watch_runs ADD CONSTRAINT erep_watch_runs_status_check CHECK (status IN
+  ('queued','running','awaiting_user','awaiting_device','completed','partial','failed','cancelled'));
+`;
+
 export async function runEreputationFoundationsMigration(): Promise<void> {
   await pool.query(SQL_EREPUTATION_FOUNDATIONS);
   await pool.query(SQL_EREPUTATION_WATCH);
   await pool.query(SQL_EREPUTATION_ALERTS);
+  await pool.query(SQL_EREPUTATION_DEVICE_SERP);
 }

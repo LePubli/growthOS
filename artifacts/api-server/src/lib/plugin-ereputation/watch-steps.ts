@@ -63,3 +63,100 @@ export function serpWaitMs(lastFinishedAt: number | undefined, gap: number, now 
   if (!lastFinishedAt || gap <= 0) return 0;
   return Math.max(0, lastFinishedAt + gap - now);
 }
+
+/**
+ * Requêtes Google exécutées par Chrome sur le PC de l'agence (29/11/2026).
+ *
+ * Depuis le navigateur cloud (IP de datacenter, navigateur sans écran), Google
+ * renvoie un contrôle de sécurité que personne ne peut valider. En mode « device »,
+ * les étapes SERP Google ne partent pas dans le cloud : elles passent
+ * « awaiting_device » et attendent que GrowthOS soit ouvert dans Chrome sur le PC
+ * (extension GrowthOS). Le PC renvoie les résultats lus ; un contrôle Google est
+ * alors résolu par l'utilisateur lui-même dans son propre navigateur.
+ * Une étape non exécutée en 24 h passe « failed » avec un message clair.
+ */
+export const DEVICE_TTL_MS = 24 * 3600_000;
+export const DEVICE_SOURCES = new Set(["google_search"]);
+
+export type SummaryStep = DeferrableStep & {
+  items?: number; newItems?: number; dropped?: number; moved?: number; deviceSince?: string; via?: string;
+};
+
+/** Vrai si cette étape doit être exécutée par le PC plutôt que par le navigateur cloud. */
+export function runsOnDevice(step: { type: string; source: string }, googleMode: string | undefined): boolean {
+  return googleMode === "device" && step.type === "serp" && DEVICE_SOURCES.has(step.source);
+}
+
+/** Met une étape en attente du PC (sans appel au navigateur cloud). */
+export function awaitDevice(step: SummaryStep, now = new Date()): void {
+  step.status = "awaiting_device";
+  step.message = "En attente du PC : ouvrez GrowthOS dans Chrome (extension GrowthOS) pour exécuter cette requête Google.";
+  step.deviceSince = step.deviceSince ?? now.toISOString();
+  delete step.finishedAt;
+}
+
+/**
+ * Le passage en cours garde ses étapes en mémoire ; le PC peut en terminer une entre
+ * deux enregistrements. Avant chaque écriture, les étapes « awaiting_device » de la
+ * mémoire reprennent la version enregistrée si le PC (ou l'expiration) l'a modifiée.
+ */
+export function mergeDeviceSteps(memory: SummaryStep[], stored: SummaryStep[] | null | undefined): number {
+  if (!Array.isArray(stored)) return 0;
+  let merged = 0;
+  memory.forEach((step, i) => {
+    const saved = stored[i];
+    if (step.status !== "awaiting_device" || !saved || saved.type !== step.type || saved.source !== step.source) return;
+    // « pending » enregistré = mise en attente pas encore écrite : la mémoire fait foi.
+    if (saved.status === "pending" || (saved.status === step.status && saved.message === step.message)) return;
+    for (const key of Object.keys(step)) delete (step as Record<string, unknown>)[key];
+    Object.assign(step, saved);
+    merged++;
+  });
+  return merged;
+}
+
+/** Passe en échec les étapes en attente du PC depuis plus de 24 h. */
+export function expireDeviceSteps(steps: SummaryStep[], now = new Date(), ttl = DEVICE_TTL_MS): number {
+  let count = 0;
+  for (const step of steps) {
+    if (step.status !== "awaiting_device") continue;
+    const since = Date.parse(step.deviceSince ?? "");
+    if (Number.isFinite(since) && now.getTime() - since < ttl) continue;
+    step.status = "failed";
+    step.message = "Requête Google non exécutée : GrowthOS n'a pas été ouvert dans Chrome sur le PC dans les 24 h. Elle sera reprise à la prochaine veille (ou « Reprendre »).";
+    step.finishedAt = now.toISOString();
+    count++;
+  }
+  return count;
+}
+
+/** Remplace les étapes encore en attente du PC quand une veille plus récente est lancée. */
+export function supersedeDeviceSteps(steps: SummaryStep[], now = new Date()): number {
+  let count = 0;
+  for (const step of steps) {
+    if (step.status !== "awaiting_device") continue;
+    step.status = "skipped";
+    step.message = "Remplacée par une veille plus récente : la requête Google sera exécutée par celle-ci.";
+    step.finishedAt = now.toISOString();
+    count++;
+  }
+  return count;
+}
+
+/** Bilan d'un passage : compteurs, statut et message affiché. */
+export function summarizeSteps(steps: SummaryStep[], baseline: boolean) {
+  const count = (s: string) => steps.filter(x => x.status === s).length;
+  const sum = (k: "items" | "newItems" | "dropped" | "moved") => steps.reduce((n, s) => n + (s[k] ?? 0), 0);
+  const stats = {
+    steps: steps.length, completed: count("completed"), awaitingUser: count("awaiting_user"), awaitingDevice: count("awaiting_device"),
+    failed: count("failed"), skipped: count("skipped"),
+    items: sum("items"), newItems: sum("newItems"), dropped: sum("dropped"), moved: sum("moved"), baseline,
+  };
+  const status = stats.awaitingUser ? "awaiting_user" : stats.awaitingDevice ? "awaiting_device"
+    : stats.failed && !stats.completed ? "failed" : stats.failed ? "partial"
+    : !stats.completed && stats.skipped ? "failed" : "completed";
+  const message = status === "awaiting_user" ? "Une source demande une vérification dans le navigateur cloud, puis « Reprendre »."
+    : status === "awaiting_device" ? `${stats.awaitingDevice} requête(s) Google attendent le PC : ouvrez GrowthOS dans Chrome pour les exécuter.`
+    : status === "failed" ? "Aucune source n'a pu être lue : voir le détail des étapes." : null;
+  return { stats, status, message };
+}
