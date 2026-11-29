@@ -29,6 +29,15 @@ const erepSave = (run) => withStorageWrite(async () => {
   }
   await chrome.storage.local.set({ [EREP_KEY]: run });
 });
+/** Lecture-modification-écriture atomique de la série courante (acquittement, arrêt…). */
+const erepUpdate = (batchId, change) => withStorageWrite(async () => {
+  const run = await erepGet();
+  if (!run || run.batchId !== batchId) throw Error("Série de requêtes Google introuvable dans ce Chrome.");
+  const out = change(run);
+  await chrome.storage.local.set({ [EREP_KEY]: run });
+  return { run, out };
+});
+const erepActive = async (batchId) => { const r = await erepGet(); return r?.batchId === batchId && r.status === "running"; };
 const erepReplace = (run) => withStorageWrite(() => chrome.storage.local.set({ [EREP_KEY]: run }));
 
 function erepGoogleUrl(value) {
@@ -83,10 +92,13 @@ async function erepRead(run, task) {
   const maxPages = Math.ceil(task.depth / 10) + 1;
   for (const r of task.partial || []) results.push(r);
   while (url && pages < maxPages && results.length < task.depth) {
+    // Arrêt demandé entre deux pages : aucune nouvelle requête Google.
+    if (!(await erepActive(run.batchId))) return { stopped: true };
     await chrome.tabs.update(tabId, { url, active: false });
     await waitTab(tabId, 25000);
     await wait(1200);
     pages++;
+    if (!(await erepActive(run.batchId))) return { stopped: true };
     const state = await erepState(tabId);
     if (state.challenge || state.consent) {
       // Reprise au même endroit après la vérification faite par l'utilisateur.
@@ -162,7 +174,7 @@ async function erepProcess() {
         if (!open) delete fresh.tabId;
       } finally { busy = false; }
       const latest = await erepGet();
-      if (latest?.batchId !== fresh.batchId || latest.status !== "running") break;
+      if (outcome.stopped || latest?.batchId !== fresh.batchId || latest.status !== "running") break;
       const entry = latest.tasks.find((t) => t.runId === task.runId && t.stepIndex === task.stepIndex);
       latest.tabId = fresh.tabId;
       if (outcome.waiting) {
@@ -222,22 +234,23 @@ async function erepAction(action, payload = {}) {
     else await erepOpenPage();
     return { ok: true, erepRun: erepPublic(await erepGet()) };
   }
-  const run = await erepGet();
-  if (!run || run.batchId !== payload.batchId) throw Error("Série de requêtes Google introuvable dans ce Chrome.");
   if (action === "erep-ack") {
-    const task = run.tasks.find((t) => t.runId === payload.runId && t.stepIndex === payload.stepIndex);
-    if (!task || task.state !== "ready") throw Error("Résultat Google non disponible.");
-    task.acked = true;
-    delete task.outcome;
-    await erepSave(run);
+    // Seule la tâche acquittée change, sur la version la plus récente de la série.
+    const { run } = await erepUpdate(payload.batchId, (current) => {
+      const task = current.tasks.find((t) => t.runId === payload.runId && t.stepIndex === payload.stepIndex);
+      if (!task || task.state !== "ready") throw Error("Résultat Google non disponible.");
+      task.acked = true;
+      delete task.outcome;
+    });
     return { ok: true, erepRun: erepPublic(run) };
   }
   if (action === "erep-cancel") {
-    run.status = "cancelled";
-    await erepSave(run);
+    const { run } = await erepUpdate(payload.batchId, (current) => { current.status = "cancelled"; });
     await chrome.alarms.clear?.(EREP_ALARM);
     return { ok: true, erepRun: erepPublic(run) };
   }
+  const run = await erepGet();
+  if (!run || run.batchId !== payload.batchId) throw Error("Série de requêtes Google introuvable dans ce Chrome.");
   if (action === "erep-show") { await erepOpenPage(); return { ok: true, erepRun: erepPublic(run) }; }
   if (action === "erep-authorized") {
     if (run.status !== "permission_required") return { ok: true, erepRun: erepPublic(run) };
@@ -246,11 +259,12 @@ async function erepAction(action, payload = {}) {
     return { ok: true, erepRun: erepPublic(await erepGet()) };
   }
   if (action === "erep-denied") {
-    for (const t of run.tasks.filter((t) => t.state === "pending"))
-      Object.assign(t, { state: "ready", acked: false, outcome: { status: "awaiting_user", results: [], message: "Autorisation Google refusée dans Chrome." } });
-    run.status = "finished";
-    await erepSave(run);
-    return { ok: true, erepRun: erepPublic(run) };
+    const { run: updated } = await erepUpdate(payload.batchId, (current) => {
+      for (const t of current.tasks.filter((t) => t.state === "pending"))
+        Object.assign(t, { state: "ready", acked: false, outcome: { status: "awaiting_user", results: [], message: "Autorisation Google refusée dans Chrome." } });
+      current.status = "finished";
+    });
+    return { ok: true, erepRun: erepPublic(updated) };
   }
   if (action === "erep-focus") {
     if (!run.tabId) throw Error("Aucun onglet Google ouvert.");

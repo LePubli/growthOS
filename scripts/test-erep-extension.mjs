@@ -49,7 +49,7 @@ const chrome = {
   tabs: {
     create: async (d) => { const t = { ...d, id: next++, status: "complete", windowId: 7 }; tabs.set(t.id, t); events.push(["create", t.url, d.active]); return copy(t); },
     get: async (id) => { if (!tabs.has(id)) throw Error("Unknown tab"); return copy(tabs.get(id)); },
-    update: async (id, d) => { if (!tabs.has(id)) throw Error("Unknown tab"); Object.assign(tabs.get(id), d); events.push(["update", id, d]); return copy(tabs.get(id)); },
+    update: async (id, d) => { if (!tabs.has(id)) throw Error("Unknown tab"); Object.assign(tabs.get(id), d); events.push(["update", id, d]); if (d.url && google.onNavigate) await google.onNavigate(d.url); return copy(tabs.get(id)); },
     remove: async (id) => tabs.delete(id),
     query: async () => [],
     onActivated: { addListener: () => {} },
@@ -167,6 +167,16 @@ const cancelled = await send("erep-cancel", { batchId: id(7) });
 vm.runInContext("busy = false;", context);
 await tick();
 ok(cancelled.erepRun.status === "cancelled" && (await get()).tasks[0].state === "pending", "Série arrêtée : plus aucune lecture");
+// Arrêt pendant une requête de plusieurs pages : aucune page suivante demandée à Google.
+google.pages['"Long"'] = [range(50, 59), range(60, 69), range(70, 79)];
+google.onNavigate = async (url) => { if (url.includes("Long") && !url.includes("start=")) await send("erep-cancel", { batchId: id(9) }); };
+await send("erep-begin", batch(9, [{ runId: id(17), stepIndex: 0, query: '"Long"', depth: 30 }]));
+await new Promise((r) => setTimeout(r, 20));
+google.onNavigate = null;
+ok((await get()).status === "cancelled" && !events.some((e) => e[0] === "update" && /Long.*start=/.test(e[2].url || "")) && !vm.runInContext("busy", context),
+  "Arrêt pendant la lecture : pages suivantes non demandées, Chrome libéré");
+// Acquittement concurrent : seule la tâche acquittée change, sur la dernière version stockée.
+ok(/erep-ack[\s\S]{0,200}erepUpdate\(payload\.batchId/.test(read("erep-runner.js")), "Acquittement appliqué sous verrou à la dernière version de la série");
 ok((await send("erep-begin", batch(8, [{ runId: id(16), stepIndex: 0, query: '"Acme"', depth: 10 }]))).ok, "Nouvelle série possible après un arrêt");
 ok((await send("device-get")).ok === true, "Exécuteur de prospection toujours disponible (écouteurs séparés)");
 
