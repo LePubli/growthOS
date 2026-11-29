@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>GrowthOS — Veille Google sur ce PC</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand-heading">
+        <h1>GrowthOS</h1>
+        <span>Veille e-réputation</span>
+      </div>
+    </header>
+    <main id="popupMain">
+      <section>
+        <h2>Requêtes Google de la veille</h2>
+        <p>
+          Les recherches Google de la veille s'ouvrent dans un onglet en
+          arrière-plan de ce Chrome, une toutes les 20 à 40 secondes. Seuls les
+          résultats organiques affichés sont lus ; ils partent vers GrowthOS
+          depuis la page GrowthOS ouverte.
+        </p>
+        <p id="status" role="status" aria-live="polite"></p>
+        <button type="button" class="primary" id="authorize">
+          Autoriser Google et démarrer</button
+        ><button type="button" class="secondary" id="focus" hidden>
+          Ouvrir l'onglet Google</button
+        ><button type="button" class="secondary" id="stop">Arrêter</button>
+        <p id="error" role="alert"></p>
+      </section>
+      <section id="tasks" aria-label="Progression des requêtes"></section>
+      <small
+        >Si Google affiche une vérification, l'onglet passe au premier plan :
+        c'est à vous de la valider, l'extension ne la contourne jamais. Gardez
+        Chrome et la page GrowthOS ouverts jusqu'à la fin.</small
+      >
+    </main>
+    <script src="erep-ui.js"></script>
+  </body>
+</html>
