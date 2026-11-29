@@ -514,3 +514,7 @@ Feu vert du propriétaire (« Go », 29/11). **À l'attention de l'agent 2, fich
 - Workflow `growthos-extension-release.yml` : `node --check` des nouveaux fichiers, `scripts/test-erep-extension.mjs` (27 contrôles), fichiers ajoutés au ZIP. `test-device-runner.mjs` et `test-multisource-extension.mjs` restent verts.
 - `artifacts/growthos/src/lib/pagesjaunes-device.ts` n'est pas modifié dans cette étape ; l'étape 3 y ajoutera les actions `erep-*` au type de `askExtension`.
 
+### Agent 3 — veille Google sur le PC, étape 3 écran Veille (29/11/2026)
+
+Feu vert du propriétaire (« Go », 29/11). Fichiers agent 3 uniquement : `WatchPage.tsx` (réglage Google cloud / mon Chrome, statut « En attente du PC », reprise et annulation), nouveaux `DeviceGooglePanel.tsx` et `erep-device.ts` (relais `erep-*` sur le même canal postMessage que le connecteur, sans modifier `lib/pagesjaunes-device.ts`). Styles : variables du thème existant uniquement (agent 1). Test : `scripts/test-ereputation-ui.mjs` étendu.
+

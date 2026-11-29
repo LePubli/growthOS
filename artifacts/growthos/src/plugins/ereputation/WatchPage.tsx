@@ -5,6 +5,7 @@ import { Radar, Loader2, Play, RotateCcw, X, Save, ExternalLink, Check, EyeOff, 
 import { toast } from 'sonner';
 import apiClient from '@/lib/api-client';
 import { ScorePanel, AlertsPanel, CrisisPanel, EmailSettingsPanel, ReplyDraft } from './AlertsPanels';
+import DeviceGooglePanel from './DeviceGooglePanel';
 
 /**
  * Veille e-réputation — lots 2 et 3.
@@ -15,27 +16,28 @@ import { ScorePanel, AlertsPanel, CrisisPanel, EmailSettingsPanel, ReplyDraft } 
  */
 
 type Engine = 'google_search' | 'bing';
-type RunStatus = 'queued' | 'running' | 'awaiting_user' | 'completed' | 'partial' | 'failed' | 'cancelled';
+type RunStatus = 'queued' | 'running' | 'awaiting_user' | 'awaiting_device' | 'completed' | 'partial' | 'failed' | 'cancelled';
+type GoogleMode = 'cloud' | 'device';
 interface CampaignLite { id: string; name: string; targetName: string; targetType: 'B2B' | 'B2C'; status: string }
 interface Settings {
   engines: Engine[]; extraQueries: string[]; mapsUrl: string | null; pagesjaunesUrl: string | null; newsEnabled: boolean;
   rssFeeds: string[]; frequency: 'off' | 'daily' | 'weekly'; dailyDepth: number; weeklyDepth: number;
-  nextRunAt: string | null; nextWeeklyAt: string | null; configured: boolean;
+  googleMode?: GoogleMode; nextRunAt: string | null; nextWeeklyAt: string | null; configured: boolean;
 }
-interface Step { type: 'serp' | 'reviews' | 'news' | 'rss'; source: string; query?: string; url?: string; status: string; message?: string | null; items?: number; newItems?: number; dropped?: number; moved?: number }
+interface Step { type: 'serp' | 'reviews' | 'news' | 'rss'; source: string; query?: string; url?: string; status: string; message?: string | null; items?: number; newItems?: number; dropped?: number; moved?: number; via?: 'cloud' | 'device' }
 interface Run { id: string; kind: string; depth: number; status: RunStatus; steps: Step[]; stats: Record<string, number | boolean>; message: string | null; createdAt: string; finishedAt: string | null }
-interface Overview { settings: Settings; queries: string[]; cloudConfigured: boolean; profiles: Record<string, boolean>; lastRun: Run | null }
+interface Overview { settings: Settings; queries: string[]; cloudConfigured: boolean; profiles: Record<string, boolean>; lastRun: Run | null; deviceTasks?: number }
 interface Mention { id: string; kind: 'serp' | 'review' | 'news'; source: string; url: string | null; title: string | null; excerpt: string | null; sentiment: 'pos' | 'neg' | 'neu'; status: 'new' | 'qualified' | 'ignored'; baseline: boolean; first_seen_at: string; severity?: 'normal' | 'critical'; analysis_source?: 'local' | 'ai' | 'manual'; themes?: string[] }
 interface SerpRow { engine: Engine; query: string; position: number | null; url: string | null; result_count?: number; title: string | null; previous_position: number | null; is_new: boolean; captured_at: string }
 interface ReviewsOverview { stats: { source: string; rating: number | null; review_count: number | null; captured_at: string }[]; reviews: { id: string; source: string; author: string | null; rating: number | null; review_date: string | null; text: string | null; sentiment: string; owner_response: boolean; reply_draft?: string | null }[] }
 
 export const SOURCE_LABEL: Record<string, string> = { google_search: 'Google', bing: 'Bing', google_maps: 'Google Maps', pagesjaunes: 'PagesJaunes', google_news: 'Google Actualités', rss: 'Flux RSS' };
-export const RUN_LABEL: Record<RunStatus, string> = { queued: 'En file', running: 'En cours', awaiting_user: 'Vérification requise', completed: 'Terminée', partial: 'Partielle', failed: 'Échec', cancelled: 'Annulée' };
-const RUN_COLOR: Record<RunStatus, string> = { queued: '#6B7280', running: '#2563EB', awaiting_user: '#D97706', completed: '#059669', partial: '#D97706', failed: '#DC2626', cancelled: '#6B7280' };
+export const RUN_LABEL: Record<RunStatus, string> = { queued: 'En file', running: 'En cours', awaiting_user: 'Vérification requise', awaiting_device: 'En attente du PC', completed: 'Terminée', partial: 'Partielle', failed: 'Échec', cancelled: 'Annulée' };
+const RUN_COLOR: Record<RunStatus, string> = { queued: '#6B7280', running: '#2563EB', awaiting_user: '#D97706', awaiting_device: '#7C3AED', completed: '#059669', partial: '#D97706', failed: '#DC2626', cancelled: '#6B7280' };
 const SENTIMENT: Record<string, { label: string; color: string }> = { pos: { label: 'Positif', color: '#059669' }, neg: { label: 'Négatif', color: '#DC2626' }, neu: { label: 'Neutre', color: '#6B7280' } };
 const KIND_LABEL: Record<Mention['kind'], string> = { serp: 'Résultat', review: 'Avis', news: 'Presse' };
 const ANALYSIS_LABEL: Record<string, string> = { local: 'analyse locale', ai: 'analyse IA', manual: 'corrigé par l’agence' };
-const STEP_STATUS: Record<string, string> = { pending: 'à faire', completed: 'lue', awaiting_user: 'vérification requise', skipped: 'ignorée', failed: 'échec' };
+const STEP_STATUS: Record<string, string> = { pending: 'à faire', completed: 'lue', awaiting_user: 'vérification requise', awaiting_device: 'en attente du PC', skipped: 'ignorée', failed: 'échec' };
 
 function apiError(error: unknown, fallback: string): string {
   const e = error as { response?: { data?: { error?: string } }; message?: string };
@@ -65,7 +67,7 @@ function SettingsForm({ campaignId, overview }: { campaignId: string; overview: 
   useEffect(() => { setForm({ ...s, extra: s.extraQueries.join('\n'), rss: s.rssFeeds.join('\n') }); }, [campaignId, s.configured]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = useMutation({
     mutationFn: () => apiClient.put(`/ereputation/campaigns/${campaignId}/watch`, {
-      engines: form.engines, frequency: form.frequency, dailyDepth: Number(form.dailyDepth), weeklyDepth: Number(form.weeklyDepth),
+      engines: form.engines, googleMode: form.googleMode ?? 'cloud', frequency: form.frequency, dailyDepth: Number(form.dailyDepth), weeklyDepth: Number(form.weeklyDepth),
       mapsUrl: form.mapsUrl || null, pagesjaunesUrl: form.pagesjaunesUrl || null, newsEnabled: form.newsEnabled,
       extraQueries: lines(form.extra), rssFeeds: lines(form.rss),
     }) as Promise<Overview>,
@@ -75,7 +77,7 @@ function SettingsForm({ campaignId, overview }: { campaignId: string; overview: 
   const toggleEngine = (e: Engine) => setForm(f => ({ ...f, engines: f.engines.includes(e) ? f.engines.filter(x => x !== e) : [...f.engines, e] }));
   const label = 'block text-xs font-medium mb-1';
   const missing = (['google_search', 'bing', 'google_maps', 'pagesjaunes'] as const).filter(src =>
-    (src === 'google_search' || src === 'bing' ? form.engines.includes(src) : src === 'google_maps' ? !!form.mapsUrl : !!form.pagesjaunesUrl) && !overview.profiles[src]);
+    (src === 'google_search' ? form.engines.includes(src) && form.googleMode !== 'device' : src === 'bing' ? form.engines.includes(src) : src === 'google_maps' ? !!form.mapsUrl : !!form.pagesjaunesUrl) && !overview.profiles[src]);
   return (
     <div className="space-y-4">
       {!overview.cloudConfigured && <p className="text-xs flex items-center gap-1.5" style={{ color: '#D97706' }}><AlertTriangle size={13} /> Navigateur cloud non configuré : seule la presse sera lue.</p>}
@@ -88,6 +90,14 @@ function SettingsForm({ campaignId, overview }: { campaignId: string; overview: 
             <label key={e} className="flex items-center gap-2 text-sm" style={{ color: 'var(--text-primary)' }}>
               <input type="checkbox" checked={form.engines.includes(e)} onChange={() => toggleEngine(e)} /> {SOURCE_LABEL[e]}
             </label>))}
+          {form.engines.includes('google_search') && <fieldset className="mt-2 pl-5 space-y-0.5" aria-label="Exécution des requêtes Google">
+            {([['cloud', 'Google via le navigateur cloud'], ['device', 'Google via mon Chrome (ce PC)']] as [GoogleMode, string][]).map(([mode, text]) => (
+              <label key={mode} className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
+                <input type="radio" name="erep-google-mode" checked={(form.googleMode ?? 'cloud') === mode} onChange={() => setForm(f => ({ ...f, googleMode: mode }))} /> {text}
+              </label>))}
+            {form.googleMode === 'device' && <p className="text-xs" style={{ color: 'var(--text-muted, var(--text-secondary))' }}>
+              Les requêtes Google attendent ce PC (24 h au plus) : ouvrez la Veille dans Chrome avec l’extension GrowthOS 0.13.0 pour les exécuter.</p>}
+          </fieldset>}
           <label className="flex items-center gap-2 text-sm mt-2" style={{ color: 'var(--text-primary)' }}>
             <input type="checkbox" checked={form.newsEnabled} onChange={e => setForm(f => ({ ...f, newsEnabled: e.target.checked }))} /> Google Actualités
           </label>
@@ -143,15 +153,15 @@ export function RunsList({ runs, onResume, onCancel }: { runs: Run[]; onResume: 
             {r.stats?.steps ? <span style={{ color: 'var(--text-secondary)' }}>
               {r.stats.baseline ? 'Relevé de référence · ' : ''}{Number(r.stats.newItems)} nouveauté(s) · {Number(r.stats.dropped)} disparu(s) · {Number(r.stats.moved)} déplacé(s)</span> : null}
             <span className="ml-auto flex gap-1.5">
-              {['awaiting_user', 'partial', 'failed'].includes(r.status) && <button onClick={() => onResume(r.id)} className="px-2 py-1 rounded border text-xs inline-flex items-center gap-1" style={{ borderColor: 'var(--card-border)', color: 'var(--text-primary)' }}><RotateCcw size={12} /> Reprendre</button>}
-              {['queued', 'awaiting_user'].includes(r.status) && <button onClick={() => onCancel(r.id)} className="px-2 py-1 rounded border text-xs inline-flex items-center gap-1" style={{ borderColor: 'var(--card-border)', color: 'var(--text-secondary)' }}><X size={12} /> Annuler</button>}
+              {['awaiting_user', 'awaiting_device', 'partial', 'failed'].includes(r.status) && <button onClick={() => onResume(r.id)} className="px-2 py-1 rounded border text-xs inline-flex items-center gap-1" style={{ borderColor: 'var(--card-border)', color: 'var(--text-primary)' }}><RotateCcw size={12} /> Reprendre</button>}
+              {['queued', 'awaiting_user', 'awaiting_device'].includes(r.status) && <button onClick={() => onCancel(r.id)} className="px-2 py-1 rounded border text-xs inline-flex items-center gap-1" style={{ borderColor: 'var(--card-border)', color: 'var(--text-secondary)' }}><X size={12} /> Annuler</button>}
               <button onClick={() => setOpen(open === r.id ? null : r.id)} className="px-2 py-1 rounded border text-xs" style={{ borderColor: 'var(--card-border)', color: 'var(--text-secondary)' }}>Étapes</button>
             </span>
           </div>
           {r.message && <p className="text-xs mt-2" style={{ color: RUN_COLOR[r.status] }}>{r.message}</p>}
           {open === r.id && <ul className="mt-2 space-y-1 text-xs" style={{ color: 'var(--text-secondary)' }}>
             {r.steps.map((s, i) => <li key={i}><strong style={{ color: 'var(--text-primary)' }}>{SOURCE_LABEL[s.source] ?? s.source}</strong> · {s.query ?? s.url} — {STEP_STATUS[s.status] ?? s.status}
-              {s.items !== undefined ? ` · ${s.items} lu(s)` : ''}{s.newItems ? ` · ${s.newItems} nouveau(x)` : ''}{s.message ? ` · ${s.message}` : ''}</li>)}
+              {s.items !== undefined ? ` · ${s.items} lu(s)${s.via === 'device' ? ' sur le PC' : ''}` : ''}{s.newItems ? ` · ${s.newItems} nouveau(x)` : ''}{s.message ? ` · ${s.message}` : ''}</li>)}
           </ul>}
         </li>))}
     </ul>
@@ -301,6 +311,7 @@ export default function WatchPage() {
           <AlertsPanel campaignId={selected} />
           <CrisisPanel campaignId={selected} />
         </div>
+        {(overview.data.settings.googleMode === 'device' || !!overview.data.deviceTasks) && <DeviceGooglePanel campaignId={selected} enabled={enabled} />}
         <Section id="erep-runs" title="Passages" right={
           <button onClick={() => runNow.mutate()} disabled={runNow.isPending || active} className="px-3 py-2 rounded-lg text-sm font-medium text-white inline-flex items-center gap-2" style={{ background: 'var(--accent, #2563EB)', opacity: active ? 0.6 : 1 }}>
             {runNow.isPending || active ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />} {active ? 'Veille en cours' : 'Lancer maintenant'}

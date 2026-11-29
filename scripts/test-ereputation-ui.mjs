@@ -35,6 +35,7 @@ try{
     import CampaignsPage from './src/plugins/ereputation/CampaignsPage';
     import ERepDashboardPage from './src/plugins/ereputation/ERepDashboardPage';
     import WatchPage from './src/plugins/ereputation/WatchPage';
+    import {syncErepRun} from './src/plugins/ereputation/DeviceGooglePanel';
     const mandate={reference:null,signatory:null,signedAt:null,scope:null,retentionUntil:null};
     const campaigns=[
       {id:'11111111-1111-1111-1111-111111111111',name:'Réputation Acme',targetType:'B2B',targetName:'Acme Lille',targetUrl:null,keywords:['acme avis'],
@@ -111,6 +112,37 @@ try{
     assert.ok(watch.includes('Profil navigateur manquant : Bing'),'Veille : profil navigateur manquant signalé');
     assert.ok(watch.includes('aria-label="Qualifier"')&&watch.includes('aria-label="Ignorer"'),'Veille : qualification des mentions');
     console.log('✓ E-réputation : écran Veille (passages, fil, SERP, avis, réglages, score expliqué, alertes, crise, e-mails) rendu');
+
+    // ── Mode Google « mon Chrome » (étape 3) : réglage, carte d'exécution, passage en attente du PC.
+    const deviceView=render(WatchPage,c=>{
+      c.setQueryData(['erep-campaigns',{showArchived:false}],campaigns);
+      c.setQueryData(['erep-watch',cid],{settings:{...settings,googleMode:'device'},queries:['"Acme Lille"'],cloudConfigured:true,profiles:{google_search:false,bing:true,google_maps:true,pagesjaunes:false},lastRun:null,deviceTasks:2});
+      c.setQueryData(['erep-watch',cid,'device-tasks'],[
+        {runId:'r3',stepIndex:0,campaignId:cid,query:'"Acme Lille"',depth:20,since:'2026-11-29T03:46:00Z',expiresAt:'2026-11-30T03:46:00Z',message:null},
+        {runId:'r3',stepIndex:1,campaignId:cid,query:'"Acme Lille" avis',depth:20,since:'2026-11-29T03:46:00Z',expiresAt:'2026-11-30T03:46:00Z',message:null}]);
+      c.setQueryData(['erep-watch',cid,'runs'],[{id:'r3',kind:'daily',depth:20,status:'awaiting_device',message:'2 requête(s) Google attendent le PC : ouvrez GrowthOS dans Chrome pour les exécuter.',
+        steps:[{type:'serp',source:'google_search',query:'"Acme Lille"',status:'awaiting_device',message:'En attente du PC'},{type:'serp',source:'google_search',query:'"Acme"',status:'completed',items:12,via:'device'}],
+        stats:{steps:2,newItems:0,dropped:0,moved:0,baseline:false,awaitingDevice:1},createdAt:'2026-11-29T03:46:00Z',finishedAt:null}]);
+      for(const k of ['mentions','serp','reviews'])c.setQueryData(['erep-watch',cid,k,...(k==='mentions'?['new']:[])],k==='mentions'?{counts:{total:0,new:0,newSinceBaseline:0,negative:0},mentions:[]}:k==='serp'?[]:{stats:[],reviews:[]});
+    },'/ereputation/watch','campaign='+cid);
+    assert.ok(deviceView.includes('Exécuter les requêtes Google sur ce PC')&&deviceView.includes('2 requête(s) en attente du PC')&&deviceView.includes('Exécuter sur ce PC'),'Mode PC : carte d’exécution avec le nombre de requêtes en attente');
+    assert.ok(deviceView.includes('En attente du PC')&&deviceView.includes('attendent le PC')&&deviceView.includes('Reprendre')&&deviceView.includes('Annuler'),'Mode PC : passage « En attente du PC » avec reprise et annulation');
+    const cloudAt=deviceView.indexOf('Google via le navigateur cloud'),chromeAt=deviceView.indexOf('Google via mon Chrome (ce PC)');
+    assert.ok(cloudAt>0&&chromeAt>cloudAt&&deviceView.slice(cloudAt,chromeAt).includes('checked=""')&&!deviceView.slice(deviceView.lastIndexOf('erep-google-mode',cloudAt),cloudAt).includes('checked=""'),'Mode PC : réglage Google « mon Chrome » sélectionné');
+    assert.ok(!deviceView.includes('Profil navigateur manquant : Google'),'Mode PC : pas de profil cloud Google exigé');
+
+    // Envoi des résultats lus par l'extension : accusé seulement après enregistrement (ou refus définitif).
+    const ready=(i,status='completed')=>({runId:'r3',stepIndex:i,query:'q'+i,depth:20,state:'ready',acked:false,note:null,outcome:{status,results:[{url:'https://a.example/',position:1}],message:null}});
+    const posted=[],acked=[],codes={0:200,1:409,2:500,3:400};
+    const post=async b=>{posted.push(b);const c=codes[b.stepIndex];if(c!==200){const e=new Error('x');e.response={status:c,data:{error:'Erreur '+c}};throw e;}};
+    const ack=async t=>acked.push(t.stepIndex);
+    const failures={};
+    const erepRun={batchId:'b',status:'finished',createdAt:0,nextAt:null,tasks:[ready(0),ready(1),ready(2),ready(3),{...ready(4),state:'reading',outcome:null}]};
+    let r=await syncErepRun(erepRun,post,ack,failures);
+    assert.ok(r.sent===1&&acked.join()==='0,1'&&r.errors.length===2&&posted.length===4&&posted[0].results.length===1,'Synchronisation : reçu → accusé ; déjà traité (409) → accusé ; erreur serveur → conservé');
+    r=await syncErepRun(erepRun,post,ack,failures);
+    assert.ok(acked.includes(3)&&!acked.includes(2)&&!acked.includes(4),'Synchronisation : un refus 400 répété est abandonné, une erreur serveur est réessayée');
+    console.log('✓ E-réputation : mode Google « mon Chrome » (réglage, carte d’exécution, envoi des résultats)');
   `},outfile:join(temp,'test.mjs'),platform:'node',format:'esm',bundle:true,jsx:'automatic',
     tsconfig:join(root,'artifacts/growthos/tsconfig.json'),loader:{'.css':'empty'},plugins:[{name:'no-browser-transport',setup(b){
       b.onLoad({filter:/\/lib\/api-client\.ts$/},()=>({contents:'export default {get(){throw Error("Unexpected SSR request")}};',loader:'ts'}));
