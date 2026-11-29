@@ -45,3 +45,21 @@ export function deferSameSource(steps: DeferrableStep[], failed: DeferrableStep,
   }
   return count;
 }
+
+/**
+ * Délai entre deux requêtes SERP d'un même moteur (correctif du 29/11/2026).
+ * Des requêtes rapprochées déclenchent une page intermédiaire (Bing) ou un
+ * contrôle de sécurité (Google). Le délai est tiré entre min et max (20 à 40 s par
+ * défaut), réglable par EREP_SERP_GAP_MIN_MS / EREP_SERP_GAP_MAX_MS (0 = désactivé).
+ */
+export function serpGapMs(env: Record<string, string | undefined> = process.env, random: () => number = Math.random): number {
+  const read = (v: string | undefined, d: number) => { const n = Number(v); return v !== undefined && v !== "" && Number.isFinite(n) && n >= 0 ? Math.min(n, 300_000) : d; };
+  const min = read(env.EREP_SERP_GAP_MIN_MS, 20_000), max = Math.max(min, read(env.EREP_SERP_GAP_MAX_MS, 40_000));
+  return Math.round(min + (max - min) * random());
+}
+
+/** Temps restant à attendre avant la prochaine requête du moteur, d'après la fin de la précédente. */
+export function serpWaitMs(lastFinishedAt: number | undefined, gap: number, now = Date.now()): number {
+  if (!lastFinishedAt || gap <= 0) return 0;
+  return Math.max(0, lastFinishedAt + gap - now);
+}
