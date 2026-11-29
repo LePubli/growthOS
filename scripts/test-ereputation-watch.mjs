@@ -102,6 +102,7 @@ const fakeWorker = createServer(async (req, res) => {
   await delay(worker.delayMs);
   if (req.url !== "/erep-collect") { send(404, { error: "Action introuvable" }); return; }
   if (input.task === "serp" && worker.serpMode === "blocked") { send(200, { status: "awaiting_user", results: [], pages: 1, message: "La source demande votre consentement." }); return; }
+  if (input.task === "serp" && worker.serpMode === "network") { send(502, { error: "Le navigateur n’a pas pu effectuer cette opération.", diagnostic: { code: "BROWSER_NETWORK", networkCode: "net::ERR_FAILED", host: "www.google.com" } }); return; }
   if (input.task === "serp" && worker.serpMode === "empty") { send(200, { status: "completed", results: [], pages: 1 }); return; }
   if (input.task === "serp") {
     const urls = serpFor(worker.phase).slice(0, input.depth);
@@ -281,6 +282,7 @@ try {
   const statsNull = (await request("GET", `/ereputation/campaigns/${cid}/reviews`, undefined, token)).body.stats.find(x => x.source === "google_maps");
   check(statsNull.rating === 4.2 && statsNull.review_count === null, "Nombre d'avis illisible conservé « inconnu » (pas 0)", statsNull);
   worker.serpMode = "blocked";
+  const serpCallsBlocked = worker.calls.filter(c => c.task === "serp").length;
   const trackingBefore = (await db.query(`SELECT COUNT(*)::int AS n FROM erep_serp_tracking WHERE campaign_id = $1`, [cid])).rows[0].n;
   const scoreBefore = (await request("GET", `/ereputation/campaigns/${cid}/dashboard`, undefined, token)).body.scoreBreakdown.serp;
   await request("POST", `/ereputation/campaigns/${cid}/watch/run`, {}, token);
@@ -290,7 +292,21 @@ try {
   const scoreAfter = (await request("GET", `/ereputation/campaigns/${cid}/dashboard`, undefined, token)).body.scoreBreakdown.serp;
   check(blocked.status === "awaiting_user" && trackingAfter === trackingBefore && collections === 0 && scoreAfter === scoreBefore,
     "Captcha / consentement : aucune mesure SERP ni position fictive, score inchangé", { status: blocked.status, trackingBefore, trackingAfter, collections, scoreBefore, scoreAfter });
+  const blockedSerp = blocked.steps.filter(x => x.type === "serp");
+  check(blockedSerp.length > 1 && worker.calls.filter(c => c.task === "serp").length === serpCallsBlocked + 1 && blockedSerp.every(x => x.status === "awaiting_user"),
+    "Consentement : une seule requête Google tentée, les suivantes attendent la vérification", { calls: worker.calls.filter(c => c.task === "serp").length - serpCallsBlocked, steps: blockedSerp });
   check((await request("POST", `/ereputation/watch/runs/${blocked.id}/cancel`, {}, token)).status === 200, "Veille en attente annulée");
+
+  // ── Source injoignable (net::ERR_FAILED) : un seul essai par passage, message explicite
+  worker.serpMode = "network";
+  const serpCallsNetwork = worker.calls.filter(c => c.task === "serp").length;
+  await request("POST", `/ereputation/campaigns/${cid}/watch/run`, {}, token);
+  const unreachable = await waitRun(cid, token);
+  const netSerp = unreachable.steps.filter(x => x.type === "serp");
+  check(worker.calls.filter(c => c.task === "serp").length === serpCallsNetwork + 1 && netSerp.every(x => x.status === "failed")
+    && /www\.google\.com.*ERR_FAILED/.test(netSerp[0].message) && netSerp.slice(1).every(x => /^Non tentée : Google était inaccessible/.test(x.message))
+    && unreachable.steps.some(x => x.type !== "serp" && x.status === "completed") && unreachable.status === "partial",
+    "Réseau : 1 essai Google au lieu d'un par requête, motif lisible, autres sources lues", { calls: worker.calls.filter(c => c.task === "serp").length - serpCallsNetwork, status: unreachable.status, steps: netSerp });
   worker.serpMode = undefined;
 
   // ── La prospection a la priorité sur le navigateur partagé

@@ -3,13 +3,15 @@ import {readPappers} from './pappers.mjs';
 import {readers,societeSearchCards,pageEvidence,mapsDetailEvidence} from './readers.mjs';
 import {join} from 'node:path';
 import {randomUUID,randomBytes,createHash,createCipheriv,createDecipheriv} from 'node:crypto';
-import {scope,searchUrl,sourceNavigation,sourceResource,publicRequest,actionInput,AUTOMATIC} from './protocol.mjs';
+import {scope,searchUrl,sourceNavigation,sourceResource,requestVerdict,actionInput,AUTOMATIC,ABORT_CODES} from './protocol.mjs';
 
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 export class BrowserError extends Error{constructor(status,message){super(message);this.status=status;}}
 export class BrowserService{
-  constructor({chromium,directory,sessionKey,requestAllowed=publicRequest,idleMs=300000}){
-    this.chromium=chromium;this.directory=directory;this.requestAllowed=requestAllowed;this.idleMs=idleMs;this.current=null;this.busy=false;this.opening=null;
+  constructor({chromium,directory,sessionKey,requestAllowed,requestCheck=requestVerdict,idleMs=300000}){
+    // requestAllowed (booléen) reste accepté pour les tests ; requestCheck renvoie le motif du refus.
+    this.chromium=chromium;this.directory=directory;
+    this.requestCheck=requestAllowed?async url=>(await requestAllowed(url))?null:'private_address':url=>requestCheck(url);this.idleMs=idleMs;this.current=null;this.busy=false;this.opening=null;
     this.sessionKey=sessionKey?createHash('sha256').update(sessionKey).digest():null;
   }
   async profile(input){
@@ -36,8 +38,13 @@ export class BrowserService{
       await context.route('**/*',async route=>{
         const request=route.request(),url=request.url();
         if(url.startsWith('data:')||url.startsWith('blob:'))return route.abort();
-        if(request.isNavigationRequest() && !request.frame().parentFrame() && !sourceNavigation(identity.source,url))return route.abort();
-        if(!sourceResource(identity.source,url)||!await this.requestAllowed(url))return route.abort();
+        const main=request.isNavigationRequest() && !request.frame().parentFrame();
+        // Page principale refusée : code explicite (ERR_BLOCKED_BY_CLIENT, ERR_NAME_NOT_RESOLVED
+        // ou ERR_ADDRESS_UNREACHABLE) au lieu de ERR_FAILED, pour distinguer politique, DNS et réseau.
+        if(main && !sourceNavigation(identity.source,url))return route.abort(ABORT_CODES.domain);
+        if(!sourceResource(identity.source,url))return route.abort();
+        const refused=await this.requestCheck(url);
+        if(refused)return route.abort(main?ABORT_CODES[refused]||'failed':'failed');
         if(['media','font'].includes(request.resourceType()))return route.abort();
         return route.continue();
       });

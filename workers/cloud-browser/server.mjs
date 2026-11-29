@@ -31,6 +31,9 @@ const server=createServer(async(req,res)=>{
     // raw message: classify technical symptoms, preserve exact BrowserError only.
     const rawReason=String(error?.message||'');
     const networkCode=rawReason.match(/net::ERR_[A-Z_]+/);
+    // Domaine visé (sans chemin ni requête) : suffit à distinguer Google, consentement ou CDN.
+    let networkHost=null;
+    if(networkCode){try{networkHost=new URL(rawReason.match(/ at (https?:\/\/\S+)/)?.[1]||'').hostname.slice(0,120)||null;}catch{networkHost=null;}}
     const safeReason=error instanceof BrowserError?rawReason.slice(0,200)
       :networkCode?`Navigation réseau : ${networkCode[0]}`
       :/timeout|timed out/i.test(rawReason)?'Délai de réponse Chromium dépassé'
@@ -39,9 +42,9 @@ const server=createServer(async(req,res)=>{
       :'Erreur interne du moteur de navigation (voir type et code)';
     console.error(JSON.stringify({at:new Date().toISOString(),component:'cloud-worker',operation:operations[req.url],source:requestSource,
       diagnosticId:/^[0-9a-f-]{36}$/i.test(diagnosticId)?diagnosticId:null,status,
-      errorType:error?.name||'Error',errorCode:typeof error?.code==='string'?error.code.slice(0,70):null,reason:safeReason}));
+      errorType:error?.name||'Error',errorCode:typeof error?.code==='string'?error.code.slice(0,70):null,host:networkHost,reason:safeReason}));
     const workerCode=/timeout|timed out/i.test(rawReason)?'BROWSER_TIMEOUT':/target closed|page closed|context.*closed/i.test(rawReason)?'BROWSER_SESSION_CLOSED':networkCode?'BROWSER_NETWORK':status===423?'BROWSER_BUSY':'BROWSER_ENGINE_FAILURE';
-    json(res,status,{error:status===502?'Le navigateur n’a pas pu effectuer cette opération. Réessayez ou ouvrez sa session.':String(error.message).slice(0,240),diagnostic:{code:workerCode,networkCode:networkCode?.[0]||null}});
+    json(res,status,{error:status===502?'Le navigateur n’a pas pu effectuer cette opération. Réessayez ou ouvrez sa session.':String(error.message).slice(0,240),diagnostic:{code:workerCode,networkCode:networkCode?.[0]||null,host:networkHost}});
   }
 });
 server.listen(Number(process.env.PORT||3200),'0.0.0.0');

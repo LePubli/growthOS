@@ -11,6 +11,7 @@ import {CLOUD_SOURCES,CLOUD_AUTOMATIC,CloudBrowserError,browserCall,cloudConfigu
 import {recordDiagnosticEvent,errorDiagnosticDetails} from '../../lib/diagnostics';
 import {diagnoseSourceIssue} from '../../lib/source-diagnosis';
 import {latestProspectEnrichment} from '../../services/prospect-enrichment';
+import {deviceReferences} from '../../lib/device-references';
 const router=Router();
 const workerIncidents=new Map<string,number>();
 const captureDigest=(capture:unknown)=>createHash('sha256').update(JSON.stringify(capture)).digest('hex');
@@ -25,8 +26,12 @@ router.post('/device-plan',async(req,res)=>{
 router.post('/device-stop',async(req,res)=>{
  const d=z.object({prospectId:idSchema,deviceId:idSchema,runId:idSchema}).strict().parse(req.body);res.json(await cancelDevicePlan(req.auth!.tenantId,req.auth!.userId,d.prospectId,d.deviceId,d.runId));
 });
+const deviceResultSchema=z.object({deviceId:idSchema,runId:idSchema,status:z.enum(['completed','awaiting_user']),
+  // Un code inconnu (connecteur plus récent que l'API) devient READER_ERROR au lieu d'un refus.
+  reasonCode:z.string().max(60).optional().transform(v=>v===undefined?undefined:(DEVICE_REASONS as readonly string[]).includes(v)?v:'READER_ERROR'),
+  captures:z.array(z.unknown()).max(25).default([]),references:z.unknown().optional().transform(deviceReferences)}).strict();
 router.post('/jobs/:id/device-result',async(req,res)=>{
- const d=z.object({deviceId:idSchema,runId:idSchema,status:z.enum(['completed','awaiting_user']),reasonCode:z.enum(DEVICE_REASONS).optional(),captures:z.array(z.unknown()).max(25).default([]),references:z.array(z.object({url:z.string().url().max(1000),label:z.string().max(180)}).strict()).max(20).default([])}).strict().parse(req.body);
+ const d=deviceResultSchema.parse(req.body);
  res.locals.jobId=idSchema.parse(req.params.id);res.json(await deviceResult(req.auth!.tenantId,req.auth!.userId,res.locals.jobId,d));
 });
 router.get('/status',async(req,res)=>{
@@ -222,7 +227,7 @@ router.use((error:unknown,req:any,res:any,_next:any)=>{
     level:invalidInput||expectedConflict?'warn':'error',component:saving?'crm-confirmation':'cloud-browser',code:invalidInput?'INVALID_BROWSER_INPUT':captureRequired?'CAPTURE_REQUIRED':expectedConflict?'BROWSER_ACTION_CONFLICT':saving?'CRM_SAVE_FAILED':'BROWSER_OPERATION_FAILED',
     message:expectedConflict?'Action navigateur non réalisable dans cet état':'Opération navigateur en erreur',source,
     jobId:typeof res.locals.jobId==='string'?res.locals.jobId:null,prospectId:typeof res.locals.prospectId==='string'?res.locals.prospectId:null,
-    details:{...(invalidInput?{errorType:'ZodError',issueCount:error.issues.length}:errorDetails),...(saving?{causeCode:'CRM_SAVE_FAILED',certainty:'observed',cause:'L’enregistrement CRM a échoué ; la capture est conservée.',action:'Rechercher le code SQLSTATE et la trace dans les logs API.'}:diagnosis)}});
+    details:{...(invalidInput?{errorType:'ZodError',issueCount:error.issues.length,issues:error.issues.slice(0,5).map(i=>({path:i.path.join('.').slice(0,80),code:i.code}))}:errorDetails),...(saving?{causeCode:'CRM_SAVE_FAILED',certainty:'observed',cause:'L’enregistrement CRM a échoué ; la capture est conservée.',action:'Rechercher le code SQLSTATE et la trace dans les logs API.'}:diagnosis)}});
   if(error instanceof z.ZodError){res.status(400).json({error:'Paramètres du navigateur invalides.'});return;}
   if(error instanceof CloudBrowserError){res.status(error.status).json({error:error.message,traceId:req.traceId});return;}
   // Never log browser input: it may include user-entered credentials.

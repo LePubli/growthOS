@@ -63,6 +63,9 @@ export function LocalBrowserEnrichment({
     retryAfter = useRef(0),
     jobRetryAfter = useRef<Record<string, number>>({}),
     stopped = useRef(""),
+    // Résultats refusés par l'API (HTTP 400) : au plus 2 envois automatiques par
+    // étape au lieu d'un toutes les 15 s sans fin ; « Réessayer » les renvoie.
+    rejected = useRef<Record<string, number>>({}),
     callbacks = useRef({ onSaved });
   callbacks.current = { onSaved };
   useEffect(() => {
@@ -95,7 +98,11 @@ export function LocalBrowserEnrichment({
         if (current.status === "finished" && current.jobs.every((j) => j.acked))
           clearPreparation(current.runId);
         for (const job of current.jobs.filter(
-          (j) => j.state === "ready" && !j.acked && j.outcome,
+          (j) =>
+            j.state === "ready" &&
+            !j.acked &&
+            j.outcome &&
+            (rejected.current[j.id] || 0) < 2,
         )) {
           const key = current.runId + ":" + job.id;
           if (Date.now() < (jobRetryAfter.current[key] || 0)) continue;
@@ -126,6 +133,8 @@ export function LocalBrowserEnrichment({
             void callbacks.current.onSaved?.().catch(() => {});
           } catch (e) {
             jobRetryAfter.current[key] = Date.now() + 15000;
+            if ((e as { status?: number })?.status === 400)
+              rejected.current[job.id] = (rejected.current[job.id] || 0) + 1;
             if (alive)
               setSyncErrors((previous) => ({
                 ...previous,
@@ -391,6 +400,8 @@ export function LocalBrowserEnrichment({
             onClick={() => {
               retryAfter.current = 0;
               jobRetryAfter.current = {};
+              // Nouvelle tentative explicite : les résultats refusés sont renvoyés.
+              rejected.current = {};
               setError("");
             }}
           >

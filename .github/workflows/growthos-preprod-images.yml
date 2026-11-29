@@ -89,6 +89,7 @@ jobs:
           node scripts/test-cloud-import-feedback.mjs
           node scripts/test-prospect-enrichment-actions.mjs
           node scripts/test-cloud-browser.mjs
+          node scripts/test-collect-failures.mjs
           node scripts/test-prospect-people.mjs
           node scripts/test-prospect-completeness.mjs
           node scripts/test-prospect-logos.mjs

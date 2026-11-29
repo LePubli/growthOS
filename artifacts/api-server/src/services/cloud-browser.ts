@@ -12,6 +12,23 @@ export const CLOUD_SOURCES=['entreprises','google_maps','google_search','bing','
 export const CLOUD_AUTOMATIC=['entreprises','google_maps','google_search','bing','societe_com','pappers','pagesjaunes'];
 export class CloudBrowserError extends Error{constructor(public status:number,message:string){super(message);}}
 export function cloudConfigured(){return !!process.env.CLOUD_BROWSER_URL && (process.env.CLOUD_BROWSER_TOKEN||'').length>=32;}
+/** Explication lisible d'un code réseau Chromium renvoyé par le worker (domaine seul, jamais l'URL complète). */
+export function networkCause(networkCode:unknown,host:unknown):string|null{
+  if(typeof networkCode!=='string'||!/^net::ERR_[A-Z_]{2,50}$/.test(networkCode))return null;
+  const where=typeof host==='string'&&/^[a-z0-9.-]{1,120}$/i.test(host)?` (${host})`:'';
+  const known:Record<string,string>={
+    'net::ERR_BLOCKED_BY_CLIENT':`Navigation refusée par la politique du navigateur cloud${where} : ce domaine n’est pas autorisé pour cette source.`,
+    'net::ERR_NAME_NOT_RESOLVED':`Le conteneur navigateur ne parvient pas à résoudre le nom de domaine de la source${where}. Vérifiez le DNS du conteneur.`,
+    'net::ERR_ADDRESS_UNREACHABLE':`Le domaine de la source${where} pointe vers une adresse non publique : navigation refusée par sécurité. Vérifiez le DNS du conteneur.`,
+    'net::ERR_INTERNET_DISCONNECTED':`Le conteneur navigateur n’a pas d’accès Internet${where}.`,
+    'net::ERR_PROXY_CONNECTION_FAILED':`Le proxy du conteneur navigateur est injoignable${where}.`,
+    'net::ERR_FAILED':`Chromium a interrompu la navigation${where} sans cause plus précise (net::ERR_FAILED).`,
+  };
+  if(known[networkCode])return known[networkCode];
+  if(/^net::ERR_(?:CONNECTION_|TIMED_OUT|EMPTY_RESPONSE|NETWORK_)/.test(networkCode))return `La source${where} est injoignable depuis le conteneur navigateur (${networkCode}).`;
+  if(/^net::ERR_(?:CERT_|SSL_)/.test(networkCode))return `Le certificat HTTPS de la source${where} est refusé (${networkCode}).`;
+  return `La navigation rencontre une erreur réseau${where} (${networkCode}).`;
+}
 export async function browserCall(path:string,payload?:object,timeout=35000,diagnosticId?:string):Promise<any>{
   if(!cloudConfigured())throw new CloudBrowserError(503,'Le service navigateur cloud doit être configuré dans la stack GrowthOS.');
   const base=new URL(process.env.CLOUD_BROWSER_URL!);
@@ -23,7 +40,8 @@ export async function browserCall(path:string,payload?:object,timeout=35000,diag
   if(!response.ok){
     const causes:Record<string,string>={BROWSER_TIMEOUT:'Délai de réponse du navigateur dépassé.',BROWSER_SESSION_CLOSED:'La session ou l’onglet du navigateur a été fermé.',BROWSER_NETWORK:'La navigation rencontre une erreur réseau.',BROWSER_BUSY:'Une collecte est en cours dans ce profil.',BROWSER_ENGINE_FAILURE:'Le moteur de navigation a échoué sans cause détaillée.'};
     const code=data.diagnostic?.code,known=Object.hasOwn(causes,code)&&(response.status>=500||code==='BROWSER_BUSY');
-    throw Object.assign(new CloudBrowserError(response.status,known?causes[code]:data.error||'Navigateur indisponible.'),known?{workerCode:code}:{});
+    const network=code==='BROWSER_NETWORK'?networkCause(data.diagnostic?.networkCode,data.diagnostic?.host):null;
+    throw Object.assign(new CloudBrowserError(response.status,network||(known?causes[code]:data.error||'Navigateur indisponible.')),known?{workerCode:code,networkCode:typeof data.diagnostic?.networkCode==='string'?data.diagnostic.networkCode.slice(0,60):null}:{});
   }return data;
 }
 export async function cloudProfile(tenantId:string,id:string,userId?:string){

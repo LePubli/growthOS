@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {scope,searchUrl,sourceNavigation,sourceResource,publicAddress,publicRequest,actionInput,AUTOMATIC} from '../workers/cloud-browser/protocol.mjs';
+import {scope,searchUrl,sourceNavigation,sourceResource,publicAddress,publicRequest,requestVerdict,cachedLookup,clearDnsCache,ABORT_CODES,actionInput,AUTOMATIC} from '../workers/cloud-browser/protocol.mjs';
 const id='10000000-0000-4000-8000-000000000001';
 assert.equal(scope({tenantId:id,profileId:id,source:'societe_com'}).profileId,id);
 for(const payload of [{tenantId:'../data',profileId:id,source:'bing'},{tenantId:id,profileId:'../autre',source:'bing'},{tenantId:id,profileId:id,source:'unknown'}])assert.throws(()=>scope(payload));
@@ -25,6 +25,20 @@ for(const ip of ['8.8.8.8','1.1.1.1','2606:4700:4700::1111'])assert.equal(public
 assert.equal(await publicRequest('https://www.societe.com/',async()=>[{address:'127.0.0.1'}]),false);
 assert.equal(await publicRequest('https://www.societe.com/',async()=>[{address:'8.8.8.8'},{address:'::1'}]),false);
 assert.equal(await publicRequest('https://www.societe.com/',async()=>[{address:'8.8.8.8'}]),true);
+// Motifs de refus distincts (correctif 28/11) : DNS, adresse non publique, URL invalide.
+assert.equal(await requestVerdict('https://www.google.com/',async()=>{throw Object.assign(new Error('x'),{code:'ENOTFOUND'});}),'dns_unavailable');
+assert.equal(await requestVerdict('https://www.google.com/',async()=>[{address:'10.0.0.8'}]),'private_address');
+assert.equal(await requestVerdict('http://www.google.com/',async()=>[{address:'8.8.8.8'}]),'invalid');
+assert.equal(await requestVerdict('https://www.google.com/',async()=>[{address:'142.250.179.68'},{address:'2a00:1450:4007:80e::2004'}]),null);
+assert.equal(ABORT_CODES.domain,'blockedbyclient');assert.equal(ABORT_CODES.dns_unavailable,'namenotresolved');
+// Cache DNS : une résolution par domaine et par minute, erreur passagère réessayée une fois.
+clearDnsCache();let dnsCalls=0;
+const flaky=async()=>{dnsCalls++;if(dnsCalls===1)throw Object.assign(new Error('again'),{code:'EAI_AGAIN'});return [{address:'8.8.8.8'}];};
+assert.deepEqual(await cachedLookup('cache.example',{all:true},flaky,1000),[{address:'8.8.8.8'}]);assert.equal(dnsCalls,2,'EAI_AGAIN réessayé une fois');
+await cachedLookup('cache.example',{all:true},flaky,2000);assert.equal(dnsCalls,2,'Réponse servie par le cache');
+await cachedLookup('cache.example',{all:true},flaky,62000);assert.equal(dnsCalls,3,'Cache expiré après 60 s');
+await assert.rejects(()=>cachedLookup('absent.example',{all:true},async()=>{dnsCalls++;throw Object.assign(new Error('nx'),{code:'ENOTFOUND'});},1000));assert.equal(dnsCalls,4,'ENOTFOUND non réessayé');
+clearDnsCache();
 for(const event of [{type:'click',x:-1,y:2},{type:'scroll',deltaY:10000},{type:'text',text:'x'.repeat(2001)},{type:'key',key:'F12'},{type:'javascript',code:'1'}])assert.throws(()=>actionInput({event}));
 assert.equal(actionInput({event:{type:'click',x:20,y:40}}).x,20);
 assert.ok(!AUTOMATIC.includes('linkedin'),'Ne pas déclarer un collecteur réseau encore non implémenté');

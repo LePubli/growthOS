@@ -7,6 +7,7 @@ import { campaignService, CampaignError, type Campaign } from "./CampaignService
 import { erepAI } from "./ErepAI";
 import { alertService } from "./AlertService";
 import { assertFeedUrl, fetchGoogleNews, fetchPublicFeed, type FeedItem } from "./FeedReader";
+import { deferSameSource, sourceUnavailable } from "./watch-steps";
 
 /**
  * E-réputation — lot 2 « veille » (agent 3).
@@ -284,9 +285,11 @@ export class WatchService {
           message: "Navigateur cloud occupé par la prospection : la veille reprendra automatiquement." });
         return;
       }
+      let unavailable = false;
       try {
         Object.assign(step, await this.runStep(run, campaign, step, isBaselineSerp));
       } catch (error) {
+        unavailable = sourceUnavailable(error);
         if (error instanceof CloudBrowserError && error.status === 423 && run.attempts < 30) {
           await save({ steps, status: "queued", lease: null, lease_until: null, not_before: new Date(Date.now() + RETRY_MS), attempts: run.attempts + 1,
             message: "Navigateur cloud occupé : la veille reprendra automatiquement." });
@@ -298,6 +301,13 @@ export class WatchService {
         logger.warn({ runId: run.id, type: step.type, source: step.source, reason: step.message }, "E-rep watch step failed");
       }
       step.finishedAt = new Date().toISOString();
+      // Source injoignable ou vérification humaine demandée : les autres étapes de
+      // cette source ne sont pas rejouées dans ce passage (une seule tentative).
+      const outcome = step.status as WatchStep["status"]; // modifié par Object.assign ci-dessus
+      if (outcome === "awaiting_user" || (outcome === "failed" && unavailable)) {
+        const deferred = deferSameSource(steps, step, SOURCE_LABEL[step.source] ?? step.source);
+        if (deferred) logger.info({ runId: run.id, source: step.source, deferred }, "E-rep watch steps deferred for unavailable source");
+      }
       await save({ steps, lease_until: new Date(Date.now() + 30 * 60_000) });
     }
     const count = (s: WatchStep["status"]) => steps.filter(x => x.status === s).length;
