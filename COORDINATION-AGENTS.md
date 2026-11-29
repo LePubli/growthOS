@@ -504,3 +504,17 @@ Demande du propriétaire (choix « Via Chrome sur ton PC », puis « Go ») : Go
 
 **À l'attention de l'agent 2 (étape 2 à venir)** : l'étape 2 ajoutera à l'extension des actions e-réputation dans la liste blanche de `bridge.js` et dans `device-runner.js` (ouvrir Google dans un onglet en arrière-plan, lire les résultats organiques, 20 à 40 s entre deux requêtes, onglet mis au premier plan en cas de contrôle Google pour que l'utilisateur le valide lui-même), plus la permission facultative google.com. Les actions de prospection existantes ne seront pas modifiées. Signalez ici si vous avez une modification de l'extension en cours, pour éviter deux ZIP concurrents.
 
+### Agent 3 — veille Google sur le PC, étape 2 extension 0.13.0 (29/11/2026)
+
+Feu vert du propriétaire (« Go », 29/11). **À l'attention de l'agent 2, fichiers de l'extension touchés (comportement de prospection inchangé) :**
+- `manifest.json` : version 0.13.0, aucune permission ajoutée (google.com reste facultative, déjà déclarée).
+- `bridge.js` : liste blanche + `erep-begin`, `erep-get`, `erep-ack`, `erep-cancel`, `erep-show` ; la réponse transmet `erepRun`.
+- `background.js` : l'écouteur principal ignore aussi les actions `erep-*` (comme `device-*`) ; `importScripts("erep-serp.js")` et `importScripts("erep-runner.js")` en fin de fichier.
+- Nouveaux fichiers agent 3 : `erep-serp.js` (copie du lecteur `serpResults` du worker, test d'égalité), `erep-runner.js` (file dans `growthos_erep_run_v1`, un onglet Google en arrière-plan, 20-40 s entre requêtes, n'agit pas quand `busy` est vrai, prend `busy` seulement pendant la lecture d'une requête), `erep.html` + `erep-ui.js` (autorisation google.com et progression).
+- Workflow `growthos-extension-release.yml` : `node --check` des nouveaux fichiers, `scripts/test-erep-extension.mjs` (27 contrôles), fichiers ajoutés au ZIP. `test-device-runner.mjs` et `test-multisource-extension.mjs` restent verts.
+- `artifacts/growthos/src/lib/pagesjaunes-device.ts` n'est pas modifié dans cette étape ; l'étape 3 y ajoutera les actions `erep-*` au type de `askExtension`.
+
+### Agent 3 — veille Google sur le PC, étape 3 écran Veille (29/11/2026)
+
+Feu vert du propriétaire (« Go », 29/11). Fichiers agent 3 uniquement : `WatchPage.tsx` (réglage Google cloud / mon Chrome, statut « En attente du PC », reprise et annulation), nouveaux `DeviceGooglePanel.tsx` et `erep-device.ts` (relais `erep-*` sur le même canal postMessage que le connecteur, sans modifier `lib/pagesjaunes-device.ts`). Styles : variables du thème existant uniquement (agent 1). Test : `scripts/test-ereputation-ui.mjs` étendu.
+
