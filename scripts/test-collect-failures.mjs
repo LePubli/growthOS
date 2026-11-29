@@ -15,7 +15,7 @@ function loadTs(path, dependencies = {}) {
 let checks = 0; const ok = (value, label) => { assert.ok(value, label); checks++; };
 
 // 1. Veille : une source injoignable n'est tentée qu'une fois par passage.
-const { deferSameSource, sourceUnavailable } = loadTs('artifacts/api-server/src/lib/plugin-ereputation/watch-steps.ts');
+const { deferSameSource, sourceUnavailable, serpGapMs, serpWaitMs } = loadTs('artifacts/api-server/src/lib/plugin-ereputation/watch-steps.ts');
 const steps = () => [
   { type: 'serp', source: 'google_search', status: 'failed', message: 'Chromium a interrompu la navigation (www.google.com) sans cause plus précise (net::ERR_FAILED).' },
   ...['q2', 'q3', 'q4', 'q5', 'q6', 'q7'].map(query => ({ type: 'serp', source: 'google_search', query, status: 'pending' })),
@@ -31,6 +31,11 @@ ok(deferSameSource(s, s[0], 'Google') === 6 && s[1].status === 'awaiting_user' &
 s = steps(); s[0].status = 'completed';
 ok(deferSameSource(s, s[0], 'Google') === 0, 'Étape réussie : rien n’est reporté');
 ok(sourceUnavailable({ status: 502 }) && !sourceUnavailable({ status: 400 }) && !sourceUnavailable({ status: 423 }) && !sourceUnavailable(new Error('x')), 'Seuls les échecs techniques (≥ 500) rendent la source indisponible');
+
+// 1 bis. Espacement des requêtes d'un même moteur (20 à 40 s par défaut, réglable).
+ok(serpGapMs({}, () => 0) === 20000 && serpGapMs({}, () => 1) === 40000, 'Délai par défaut entre deux mots-clés : 20 à 40 s');
+ok(serpGapMs({ EREP_SERP_GAP_MIN_MS: '0', EREP_SERP_GAP_MAX_MS: '0' }) === 0 && serpGapMs({ EREP_SERP_GAP_MIN_MS: '5000', EREP_SERP_GAP_MAX_MS: '1000' }, () => 1) === 5000 && serpGapMs({ EREP_SERP_GAP_MIN_MS: 'x' }, () => 0) === 20000, 'Réglage par variables, valeurs invalides ignorées');
+ok(serpWaitMs(undefined, 30000, 1000) === 0 && serpWaitMs(1000, 30000, 11000) === 20000 && serpWaitMs(1000, 30000, 50000) === 0, 'Attente restante calculée depuis la fin de la requête précédente du moteur');
 
 // 2. Messages réseau lisibles et diagnostic correspondant.
 const { networkCause } = loadTs('artifacts/api-server/src/services/cloud-browser.ts', {

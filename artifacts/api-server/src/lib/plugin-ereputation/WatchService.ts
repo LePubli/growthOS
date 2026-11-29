@@ -7,7 +7,7 @@ import { campaignService, CampaignError, type Campaign } from "./CampaignService
 import { erepAI } from "./ErepAI";
 import { alertService } from "./AlertService";
 import { assertFeedUrl, fetchGoogleNews, fetchPublicFeed, type FeedItem } from "./FeedReader";
-import { deferSameSource, sourceUnavailable } from "./watch-steps";
+import { deferSameSource, sourceUnavailable, serpGapMs, serpWaitMs } from "./watch-steps";
 
 /**
  * E-réputation — lot 2 « veille » (agent 3).
@@ -274,8 +274,14 @@ export class WatchService {
       return pool.query(`UPDATE erep_watch_runs SET ${keys.map((k, i) => `${k} = $${i + 3}`).join(", ")} WHERE id = $1 AND lease = $2`,
         [run.id, lease, ...keys.map(k => (k === "steps" || k === "stats") ? JSON.stringify(fields[k]) : fields[k])]);
     };
+    // Fin de la dernière requête SERP par moteur : espacement entre deux mots-clés.
+    const lastSerp: Record<string, number> = {};
     for (const step of steps) {
       if (step.status !== "pending") continue;
+      if (step.type === "serp") {
+        const wait = serpWaitMs(lastSerp[step.source], serpGapMs());
+        if (wait) await new Promise(r => setTimeout(r, wait));
+      }
       const cancelled = (await pool.query(`SELECT status, lease FROM erep_watch_runs WHERE id = $1`, [run.id])).rows[0];
       if (cancelled?.lease !== lease) return;
       const browser = step.type === "serp" || step.type === "reviews";
@@ -301,6 +307,7 @@ export class WatchService {
         logger.warn({ runId: run.id, type: step.type, source: step.source, reason: step.message }, "E-rep watch step failed");
       }
       step.finishedAt = new Date().toISOString();
+      if (step.type === "serp") lastSerp[step.source] = Date.now();
       // Source injoignable ou vérification humaine demandée : les autres étapes de
       // cette source ne sont pas rejouées dans ce passage (une seule tentative).
       const outcome = step.status as WatchStep["status"]; // modifié par Object.assign ci-dessus

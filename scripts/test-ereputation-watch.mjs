@@ -44,6 +44,7 @@ const JWT_SECRET = randomBytes(48).toString("hex");
 const workerPort = await availablePort();
 const env = {
   ...process.env,
+  EREP_SERP_GAP_MIN_MS: "0", EREP_SERP_GAP_MAX_MS: "0", // pas d’attente entre requêtes en test
   CLOUD_BROWSER_URL: `http://127.0.0.1:${workerPort}`,
   CLOUD_BROWSER_TOKEN: randomBytes(24).toString("hex"),
   EREP_GOOGLE_NEWS_RSS_URL: `http://127.0.0.1:${workerPort}/rss`,
