@@ -37,6 +37,25 @@ ok(serpGapMs({}, () => 0) === 20000 && serpGapMs({}, () => 1) === 40000, 'Délai
 ok(serpGapMs({ EREP_SERP_GAP_MIN_MS: '0', EREP_SERP_GAP_MAX_MS: '0' }) === 0 && serpGapMs({ EREP_SERP_GAP_MIN_MS: '5000', EREP_SERP_GAP_MAX_MS: '1000' }, () => 1) === 5000 && serpGapMs({ EREP_SERP_GAP_MIN_MS: 'x' }, () => 0) === 20000, 'Réglage par variables, valeurs invalides ignorées');
 ok(serpWaitMs(undefined, 30000, 1000) === 0 && serpWaitMs(1000, 30000, 11000) === 20000 && serpWaitMs(1000, 30000, 50000) === 0, 'Attente restante calculée depuis la fin de la requête précédente du moteur');
 
+// 1 ter. Mode PC (29/11/2026) : requêtes Google exécutées par Chrome sur le poste de l'agence.
+const { runsOnDevice, awaitDevice, mergeDeviceSteps, expireDeviceSteps, supersedeDeviceSteps, summarizeSteps } = loadTs('artifacts/api-server/src/lib/plugin-ereputation/watch-steps.ts');
+ok(runsOnDevice({ type: 'serp', source: 'google_search' }, 'device') && !runsOnDevice({ type: 'serp', source: 'bing' }, 'device')
+  && !runsOnDevice({ type: 'reviews', source: 'google_maps' }, 'device') && !runsOnDevice({ type: 'serp', source: 'google_search' }, 'cloud'), 'Seules les requêtes Google partent sur le PC (Bing, avis, presse restent dans le cloud)');
+const t0 = new Date('2026-11-29T10:00:00Z');
+let mem = [{ type: 'serp', source: 'google_search', query: 'a', status: 'pending' }, { type: 'serp', source: 'google_search', query: 'b', status: 'pending' }];
+awaitDevice(mem[0], t0); awaitDevice(mem[1], t0);
+ok(mem[0].status === 'awaiting_device' && mem[0].deviceSince === t0.toISOString(), 'Mise en attente du PC horodatée');
+ok(mergeDeviceSteps(mem, [{ ...mem[0], status: 'pending' }, { ...mem[1], status: 'pending' }]) === 0 && mem[0].status === 'awaiting_device', 'Attente pas encore écrite : la mémoire n’est pas écrasée');
+ok(mergeDeviceSteps(mem, [{ ...mem[0], status: 'completed', items: 7, via: 'device' }, { ...mem[1] }]) === 1 && mem[0].status === 'completed' && mem[0].items === 7 && mem[1].status === 'awaiting_device',
+  'Résultat reçu du PC pendant le passage : conservé à l’écriture suivante');
+ok(expireDeviceSteps(mem, new Date('2026-11-30T09:00:00Z')) === 0 && expireDeviceSteps(mem, new Date('2026-11-30T10:00:01Z')) === 1 && mem[1].status === 'failed' && /24 h/.test(mem[1].message), 'Expiration après 24 h exactement, message clair');
+mem = [{ type: 'serp', source: 'google_search', status: 'awaiting_device' }, { type: 'news', source: 'google_news', status: 'completed', items: 3 }];
+let sum = summarizeSteps(mem, false);
+ok(sum.status === 'awaiting_device' && sum.stats.awaitingDevice === 1 && /1 requête\(s\) Google attendent le PC/.test(sum.message), 'Bilan : passage « en attente du PC »');
+ok(supersedeDeviceSteps(mem) === 1 && summarizeSteps(mem, false).status === 'completed', 'Remplacée par une veille plus récente : passage clôturé');
+mem[0].status = 'awaiting_user';
+ok(summarizeSteps(mem, false).status === 'awaiting_user', 'Une vérification cloud reste prioritaire dans le statut du passage');
+
 // 2. Messages réseau lisibles et diagnostic correspondant.
 const { networkCause } = loadTs('artifacts/api-server/src/services/cloud-browser.ts', {
   './official-directory': {}, '../lib/enrichment-identity': {}, './cloud-results': {}, '@workspace/db': { pool: {} }, '../routes/v1/sourcing': {},

@@ -310,6 +310,82 @@ try {
     "Réseau : 1 essai Google au lieu d'un par requête, motif lisible, autres sources lues", { calls: worker.calls.filter(c => c.task === "serp").length - serpCallsNetwork, status: unreachable.status, steps: netSerp });
   worker.serpMode = undefined;
 
+  // ── Mode PC : les requêtes Google attendent Chrome sur le poste de l'agence
+  const runTs = code => new Promise((resolveRun, rejectRun) => {
+    const child = spawn("node", ["--import", "tsx", "--input-type=module", "-e",
+      `import {watchService} from './src/lib/plugin-ereputation/WatchService.ts'; import {pool} from '@workspace/db'; console.log(${code}); await pool.end(); process.exit(0);`],
+    { cwd: resolve(root, "artifacts/api-server"), env: { ...env, CLOUD_BROWSER_URL: "" }, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "", err = ""; child.stdout.on("data", c => { out += c; }); child.stderr.on("data", c => { err += c; });
+    child.on("exit", code => code === 0 ? resolveRun(out.trim().split("\n").pop()) : rejectRun(new Error("Script en échec : " + (out + err).slice(-800))));
+  });
+  check((await request("PUT", `/ereputation/campaigns/${cid}/watch`, { googleMode: "chrome" }, token)).status === 400, "Mode Google inconnu refusé");
+  const deviceSaved = await request("PUT", `/ereputation/campaigns/${cid}/watch`, { googleMode: "device" }, token);
+  check(deviceSaved.status === 200 && deviceSaved.body.settings.googleMode === "device", "Mode Google « PC » enregistré", deviceSaved.body.settings);
+  const serpCallsDevice = worker.calls.filter(c => c.task === "serp").length;
+  await request("POST", `/ereputation/campaigns/${cid}/watch/run`, {}, token);
+  const onDevice = await waitRun(cid, token);
+  const deviceSteps = onDevice.steps.map((x, i) => ({ ...x, index: i })).filter(x => x.type === "serp");
+  check(onDevice.status === "awaiting_device" && worker.calls.filter(c => c.task === "serp").length === serpCallsDevice
+    && deviceSteps.every(x => x.status === "awaiting_device" && x.deviceSince) && onDevice.steps.some(x => x.type !== "serp" && x.status === "completed")
+    && onDevice.stats.awaitingDevice === deviceSteps.length && /attendent le PC/.test(onDevice.message),
+    "Mode PC : aucune requête Google depuis le cloud, les autres sources sont lues", { status: onDevice.status, message: onDevice.message, steps: onDevice.steps.map(x => [x.source, x.status]) });
+  const tasks = (await request("GET", `/ereputation/watch/device-tasks`, undefined, token)).body.tasks;
+  check(tasks.length === deviceSteps.length && tasks[0].runId === onDevice.id && tasks[0].query === deviceSteps[0].query && tasks[0].depth === 20
+    && tasks[0].campaignName === "Veille Acme" && Date.parse(tasks[0].expiresAt) - Date.parse(tasks[0].since) === 24 * 3600_000,
+    "Liste des requêtes en attente du PC (requête, profondeur, échéance 24 h)", tasks[0]);
+  check((await request("GET", `/ereputation/watch/device-tasks`, undefined, otherToken)).body.tasks.length === 0, "Autre agence : aucune requête en attente visible");
+  check((await request("GET", `/ereputation/campaigns/${cid}/watch`, undefined, token)).body.deviceTasks === deviceSteps.length, "Vue veille : nombre de requêtes en attente du PC");
+
+  const [d0, d1, d2, ...rest] = deviceSteps;
+  const deviceResults = [
+    { url: "https://r1.example/a", title: "Acme Lille", snippet: "Acme Lille", position: 1 },
+    { url: "javascript:alert(1)", title: "piège", position: 2 },
+    { url: "https://user:pass@r9.example/", title: "identifiants", position: 3 },
+    { url: "https://r7.example/pc", title: "Lu sur le PC", snippet: "Acme Lille arnaque", position: 4 },
+    { url: "https://r8.example/x", title: "Position invalide", position: 0 },
+  ];
+  const sent = await request("POST", `/ereputation/watch/device-tasks/result`, { runId: onDevice.id, stepIndex: d0.index, query: d0.query, status: "completed", results: deviceResults }, token);
+  check(sent.status === 200 && sent.body.step.status === "completed" && sent.body.step.via === "device" && sent.body.step.items === 2,
+    "Résultat du PC enregistré, liens dangereux ou mal formés écartés un à un", sent.body);
+  const pcSnapshots = (await db.query(`SELECT url FROM erep_serp_snapshots WHERE run_id = $1 AND query = $2 ORDER BY position`, [onDevice.id, d0.query])).rows.map(r => r.url);
+  check(pcSnapshots.join() === "https://r1.example/a,https://r7.example/pc", "Relevé du PC stocké comme un relevé cloud", pcSnapshots);
+  check((await request("POST", `/ereputation/watch/device-tasks/result`, { runId: onDevice.id, stepIndex: d0.index, query: d0.query, status: "completed", results: [] }, token)).status === 409, "Requête déjà traitée : second envoi refusé (409)");
+  check((await request("POST", `/ereputation/watch/device-tasks/result`, { runId: onDevice.id, stepIndex: d1.index, query: "autre requête", status: "completed", results: [] }, token)).status === 404, "Requête ne correspondant pas à l'étape refusée (404)");
+  check((await request("POST", `/ereputation/watch/device-tasks/result`, { runId: onDevice.id, stepIndex: d1.index, query: d1.query, status: "completed", results: [] }, otherToken)).status === 404, "Autre agence : envoi refusé");
+  check((await request("POST", `/ereputation/watch/device-tasks/result`, { runId: onDevice.id, stepIndex: d1.index, status: "completed" }, token)).status === 400, "Corps incomplet refusé (400)");
+  const captcha = await request("POST", `/ereputation/watch/device-tasks/result`, { runId: onDevice.id, stepIndex: d1.index, query: d1.query, status: "awaiting_user" }, token);
+  check(captcha.status === 200 && captcha.body.step.status === "awaiting_device" && /vérification sur le PC/.test(captcha.body.step.message), "Contrôle Google non validé sur le PC : la requête reste en attente du PC", captcha.body);
+  const failedPc = await request("POST", `/ereputation/watch/device-tasks/result`, { runId: onDevice.id, stepIndex: d2.index, query: d2.query, status: "failed", message: "Aucun résultat organique Google reconnu." }, token);
+  check(failedPc.status === 200 && failedPc.body.step.status === "failed" && failedPc.body.runStatus === "awaiting_device", "Échec de lecture sur le PC : étape en échec, passage toujours en attente", failedPc.body);
+
+  // Expiration : une requête en attente depuis plus de 24 h passe en échec.
+  await db.query(`UPDATE erep_watch_runs SET steps = jsonb_set(steps, $2::text[], to_jsonb(to_char((NOW() - INTERVAL '25 hours') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))) WHERE id = $1`, [onDevice.id, `{${d1.index},deviceSince}`]);
+  check(await runTs("await watchService.expireDeviceTasks()") === "1", "Expiration : 1 requête de plus de 24 h");
+  const expiredStep = (await db.query(`SELECT steps->$2::int AS s FROM erep_watch_runs WHERE id = $1`, [onDevice.id, d1.index])).rows[0].s;
+  check(expiredStep.status === "failed" && /24 h/.test(expiredStep.message), "Requête expirée : échec avec message clair", expiredStep);
+  for (const x of rest) {
+    const r = await request("POST", `/ereputation/watch/device-tasks/result`, { runId: onDevice.id, stepIndex: x.index, query: x.query, status: "completed",
+      results: [{ url: "https://acme-lille.fr/", title: "Acme", position: 1 }] }, token);
+    if (r.status !== 200) throw new Error("Envoi du PC refusé : " + JSON.stringify(r.body));
+  }
+  const finished = (await request("GET", `/ereputation/campaigns/${cid}/watch/runs`, undefined, token)).body.find(r => r.id === onDevice.id);
+  check(finished.status === "partial" && finished.finishedAt && finished.stats.awaitingDevice === 0 && finished.stats.completed >= rest.length + 1,
+    "Dernière requête reçue : passage clôturé (bilan recalculé)", { status: finished.status, stats: finished.stats });
+  check((await request("GET", `/ereputation/watch/device-tasks`, undefined, token)).body.tasks.length === 0, "Plus aucune requête en attente du PC");
+
+  // Une nouvelle veille remplace les requêtes encore en attente de la précédente.
+  await request("POST", `/ereputation/campaigns/${cid}/watch/run`, {}, token);
+  const older = await waitRun(cid, token);
+  await request("POST", `/ereputation/campaigns/${cid}/watch/run`, {}, token);
+  const newer = await waitRun(cid, token, s => s === "awaiting_device");
+  const olderAfter = (await request("GET", `/ereputation/campaigns/${cid}/watch/runs`, undefined, token)).body.find(r => r.id === older.id);
+  check(newer.id !== older.id && olderAfter.steps.filter(x => x.type === "serp").every(x => x.status === "skipped" && /plus récente/.test(x.message)) && olderAfter.status === "completed",
+    "Nouvelle veille : les requêtes en attente de la précédente sont remplacées", { older: olderAfter.status, steps: olderAfter.steps.map(x => [x.source, x.status]) });
+  check((await request("GET", `/ereputation/watch/device-tasks`, undefined, token)).body.tasks.every(t => t.runId === newer.id), "Seules les requêtes de la dernière veille restent à exécuter");
+  check((await request("POST", `/ereputation/watch/runs/${newer.id}/cancel`, {}, token)).status === 200, "Veille en attente du PC annulable");
+  check((await request("GET", `/ereputation/watch/device-tasks`, undefined, token)).body.tasks.length === 0, "Veille annulée : plus de requête proposée au PC");
+  await request("PUT", `/ereputation/campaigns/${cid}/watch`, { googleMode: "cloud" }, token);
+
   // ── La prospection a la priorité sur le navigateur partagé
   const profile = (await db.query(`SELECT id FROM cloud_browser_profiles WHERE tenant_id = $1 AND source = 'google_search'`, [me.tenantId])).rows[0].id;
   const job = (await db.query(`INSERT INTO cloud_browser_jobs (tenant_id, created_by, profile_id, query, status) VALUES ($1,$2,$3,'plombier lille','running') RETURNING id`, [me.tenantId, me.userId, profile])).rows[0].id;

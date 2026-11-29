@@ -141,6 +141,10 @@ Ces scripts sont exécutés par le workflow `growthos-preprod-images.yml` (le te
 | PATCH | `/api/v1/ereputation/mentions/:mentionId` | `{ "status": "new" \| "qualified" \| "ignored" }` |
 | GET | `/api/v1/ereputation/campaigns/:id/watch/serp` | Dernier relevé par moteur et requête (`is_new`, `previous_position`) |
 | GET | `/api/v1/ereputation/campaigns/:id/reviews` | Note / volume par source et avis relevés |
+| GET | `/api/v1/ereputation/watch/device-tasks?campaignId=` | Mode Google « PC » : requêtes Google en attente de Chrome sur le poste (`runId`, `stepIndex`, `query`, `depth`, `expiresAt`) |
+| POST | `/api/v1/ereputation/watch/device-tasks/result` | Résultat lu par Chrome : `{ runId, stepIndex, query, status: "completed" \| "awaiting_user" \| "failed", results?: [{ url, title, snippet, position }], message? }` ; 409 si la requête n'attend plus le PC |
+
+**Mode Google « PC »** (`PUT …/watch { "googleMode": "device" }`, défaut `cloud`). Depuis l'IP du VPS, Google renvoie un contrôle de sécurité impossible à valider dans le navigateur cloud. En mode PC, les requêtes Google d'un passage ne partent pas dans le cloud : elles passent « en attente du PC » (`awaiting_device`) et le passage aussi, une fois les autres sources (Bing, avis, presse) lues. L'extension GrowthOS, relayée par la page GrowthOS ouverte dans Chrome, les exécute et renvoie les résultats, enregistrés comme un relevé cloud (`via: "device"`). Un contrôle Google est validé par l'utilisateur dans son propre Chrome. Une requête non exécutée en 24 h passe en échec (« Reprendre » ou prochaine veille). Une nouvelle veille remplace les requêtes encore en attente de la précédente. Les résultats mal formés (lien non http(s), identifiants, position hors 1-100) sont écartés un à un.
 
 ```bash
 curl -X PUT "$API/api/v1/ereputation/campaigns/$ID/watch" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{

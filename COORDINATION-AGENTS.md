@@ -496,3 +496,11 @@ Veille (fichiers agent 3) : `erep.mjs` réessaie une seule fois une coupure pass
 
 Tests : `erep-test.mjs` 20 contrôles (Chromium réel), `runtime-test.mjs` vert, `scripts/test-cloud-browser.mjs` étendu, nouveau `scripts/test-collect-failures.mjs` (16 contrôles, ajouté au workflow préprod), `test-ereputation-watch.mjs` 61 contrôles (PostgreSQL 16, faux worker 502 `ERR_FAILED` : 1 seul essai Google), lots 1 et 3 verts (72 et 73), TypeScript API et Web verts. Aucun déploiement DockPanel par l'agent.
 
+### Agent 3 — veille Google exécutée par Chrome sur le PC, étape 1 API (29/11/2026)
+
+Demande du propriétaire (choix « Via Chrome sur ton PC », puis « Go ») : Google renvoie un contrôle de sécurité au navigateur cloud (IP du VPS) que personne ne peut valider. Plan en 3 étapes validé : 1 API (cette PR), 2 extension 0.13.0, 3 écran Veille.
+
+Étape 1, fichiers agent 3 uniquement : réglage `googleMode` (`cloud` par défaut, `device`) dans `erep_watch_settings`, statut d'étape et de passage `awaiting_device`, routes `GET /ereputation/watch/device-tasks` et `POST /ereputation/watch/device-tasks/result`, expiration 24 h dans le planificateur de veille. Aucun changement de comportement tant que le mode reste `cloud`. Rien de modifié côté prospection ni dans l'extension.
+
+**À l'attention de l'agent 2 (étape 2 à venir)** : l'étape 2 ajoutera à l'extension des actions e-réputation dans la liste blanche de `bridge.js` et dans `device-runner.js` (ouvrir Google dans un onglet en arrière-plan, lire les résultats organiques, 20 à 40 s entre deux requêtes, onglet mis au premier plan en cas de contrôle Google pour que l'utilisateur le valide lui-même), plus la permission facultative google.com. Les actions de prospection existantes ne seront pas modifiées. Signalez ici si vous avez une modification de l'extension en cours, pour éviter deux ZIP concurrents.
+
