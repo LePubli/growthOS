@@ -836,7 +836,7 @@ const targetCaptureSchema=deviceCandidateFieldsSchema.extend({
 const prospectValue=(p:any,field:string)=>stringOrEmpty(p[field])||null;
 export async function targetCaptureReview(tenantId:string,prospectId:string,raw:unknown){
   const parsed=targetCaptureSchema.safeParse(raw);
-  if(!parsed.success)return {status:400,error:'La capture ne contient pas une fiche source exploitable.'};
+  if(!parsed.success)return {status:400,error:'La capture ne contient pas une fiche source exploitable.',invalidFields:[...new Set(parsed.error.issues.map(issue=>String(issue.path[0]||'unexpectedFields')))].slice(0,20)};
   const [p]=await db.select().from(prospectsTable).where(and(eq(prospectsTable.id,prospectId),eq(prospectsTable.tenantId,tenantId)));
   if(!p)return {status:404,error:'Prospect introuvable.'};
   const c=parsed.data,known=p.siren||p.siret?.slice(0,9),incoming=c.siren||c.siret?.slice(0,9);

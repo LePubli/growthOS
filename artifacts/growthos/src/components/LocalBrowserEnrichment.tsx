@@ -40,6 +40,7 @@ export function LocalBrowserEnrichment({
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
+  const [syncErrors, setSyncErrors] = useState<Record<string, string>>({});
   const [preparation, setPreparation] = useState<{
     runId: string;
     deviceId: string;
@@ -60,9 +61,10 @@ export function LocalBrowserEnrichment({
   }, [contextKey]);
   const flight = useRef(false),
     retryAfter = useRef(0),
+    jobRetryAfter = useRef<Record<string, number>>({}),
     stopped = useRef(""),
-    // Résultats refusés par l'API (HTTP 400) : au plus 2 envois par étape, au lieu
-    // d'une nouvelle tentative toutes les 15 s sans fin.
+    // Résultats refusés par l'API (HTTP 400) : au plus 2 envois automatiques par
+    // étape au lieu d'un toutes les 15 s sans fin ; « Réessayer » les renvoie.
     rejected = useRef<Record<string, number>>({}),
     callbacks = useRef({ onSaved });
   callbacks.current = { onSaved };
@@ -102,9 +104,10 @@ export function LocalBrowserEnrichment({
             j.outcome &&
             (rejected.current[j.id] || 0) < 2,
         )) {
-          let receipt: any;
+          const key = current.runId + ":" + job.id;
+          if (Date.now() < (jobRetryAfter.current[key] || 0)) continue;
           try {
-            receipt = await apiClient.post<any>(
+            const receipt = await apiClient.post<any>(
               "/browser/jobs/" + job.id + "/device-result",
               {
                 ...job.outcome,
@@ -112,30 +115,34 @@ export function LocalBrowserEnrichment({
                 deviceId: current.deviceId,
               },
             );
+            const acknowledged = await localDeviceCommand("device-ack", {
+              runId: current.runId,
+              jobId: job.id,
+              receipt,
+            });
+            if (alive) {
+              setRun(acknowledged.deviceRun);
+              setError("");
+              setSyncErrors((previous) => {
+                const next = { ...previous };
+                delete next[job.id];
+                return next;
+              });
+            }
+            delete jobRetryAfter.current[key];
+            void callbacks.current.onSaved?.().catch(() => {});
           } catch (e) {
-            if ((e as { status?: number })?.status !== 400) throw e;
-            rejected.current[job.id] = (rejected.current[job.id] || 0) + 1;
-            if (rejected.current[job.id] < 2) throw e;
+            jobRetryAfter.current[key] = Date.now() + 15000;
+            if ((e as { status?: number })?.status === 400)
+              rejected.current[job.id] = (rejected.current[job.id] || 0) + 1;
             if (alive)
-              setError(
-                "Le résultat local (" +
-                  job.source +
-                  ") a été refusé par le serveur : " +
-                  (e instanceof Error ? e.message : "données invalides") +
-                  " Relancez cette source.",
-              );
-            continue;
+              setSyncErrors((previous) => ({
+                ...previous,
+                [job.id]:
+                  e instanceof Error ? e.message : "Réception impossible.",
+              }));
+            // A refused capture stays in Chrome; independent sources still sync.
           }
-          const acknowledged = await localDeviceCommand("device-ack", {
-            runId: current.runId,
-            jobId: job.id,
-            receipt,
-          });
-          if (alive) {
-            setRun(acknowledged.deviceRun);
-            setError("");
-          }
-          void callbacks.current.onSaved?.().catch(() => {});
         }
       } catch (e) {
         if (alive && run) {
@@ -185,6 +192,8 @@ export function LocalBrowserEnrichment({
       });
       const response = await localDeviceCommand("device-begin", plan);
       setRun(response.deviceRun);
+      setSyncErrors({});
+      jobRetryAfter.current = {};
       setMessage(
         "Autorisez les sources dans l’onglet du connecteur qui vient de s’ouvrir. Les résultats seront synchronisés ici.",
       );
@@ -224,6 +233,8 @@ export function LocalBrowserEnrichment({
       const [remote, device] = await Promise.allSettled([server, local]);
       if (remote.status === "fulfilled") {
         setError("");
+        setSyncErrors({});
+        jobRetryAfter.current = {};
         stopped.current = target.runId;
         clearPreparation(target.runId);
         if (run && run.runId === target.runId)
@@ -366,19 +377,29 @@ export function LocalBrowserEnrichment({
                     Comparer la capture
                   </button>
                 )}
+                {!job.acked && syncErrors[job.id] && (
+                  <span role="alert">
+                    {" "}
+                    · Envoi bloqué : {syncErrors[job.id]}
+                  </span>
+                )}
               </li>
             ))}
           </ul>
         </>
       )}
-      {error && (
+      {(error || Object.keys(syncErrors).length > 0) && (
         <div role="alert">
-          <p>{error}</p>
+          <p>
+            {error ||
+              "Certaines sources n’ont pas pu être reçues. Leurs captures restent dans Chrome ; les autres sources continuent leur synchronisation."}
+          </p>
           <button
             type="button"
             className="atlas-360-link-button atlas-360-link-button-secondary"
             onClick={() => {
               retryAfter.current = 0;
+              jobRetryAfter.current = {};
               // Nouvelle tentative explicite : les résultats refusés sont renvoyés.
               rejected.current = {};
               setError("");
